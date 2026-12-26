@@ -35,6 +35,16 @@ MOONEYE_EXCLUDE = {
     "acceptance/boot_regs-sgb2.gb",
 }
 
+# CGB misc tests kept for the CGB-E oracle. boot_div-cgb0 is revision-0 only
+# (Mooneye: pass CGB 0, fail CGB ABCDE), matching the DMG revision 0 exclusion.
+MOONEYE_CGB_MISC = {
+    "misc/bits/unused_hwio-C.gb",
+    "misc/boot_div-cgbABCDE.gb",
+    "misc/boot_hwio-C.gb",
+    "misc/boot_regs-cgb.gb",
+    "misc/ppu/vblank_stat_intr-C.gb",
+}
+
 SAMESUITE_EXCLUDE_MARKERS = ("-cgb0B", "-cgb0BC", "-cgb0.", "-cgbB.", "-A.")
 SAMESUITE_EXCEPTIONS = {
     "apu/channel_4/channel_4_freq_change.gb",
@@ -216,14 +226,7 @@ def main() -> None:
             include = True
         elif rel.startswith("emulator-only/mbc1/") or rel.startswith("emulator-only/mbc2/") or rel.startswith("emulator-only/mbc5/"):
             include = True
-        elif rel in {
-            "misc/bits/unused_hwio-C.gb",
-            "misc/boot_div-cgb0.gb",
-            "misc/boot_div-cgbABCDE.gb",
-            "misc/boot_hwio-C.gb",
-            "misc/boot_regs-cgb.gb",
-            "misc/ppu/vblank_stat_intr-C.gb",
-        }:
+        elif rel in MOONEYE_CGB_MISC:
             include = True
             model = "cgb"
         if not include:

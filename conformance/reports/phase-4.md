@@ -11,16 +11,19 @@ register signature. SameSuite DMA, interrupt, and PPU cases pass only
 when the framebuffer matches the oracle at the checkpoint. Earlier DMG
 CPU, cartridge, and PPU gates remain required. APU, SDL, and MCP cases
 fail loudly because those phases are not implemented.
-`boot_div-cgb0` is the CGB revision 0 DIV test and is verified to fail
-on CGB ABCDE; this machine implements CGB-E post-boot DIV, which passes
-`boot_div-cgbABCDE`.
+The Mooneye CGB `misc` gate is the CGB-E subset: `unused_hwio-C`,
+`boot_div-cgbABCDE`, `boot_hwio-C`, `boot_regs-cgb`, and
+`vblank_stat_intr-C`. `boot_div-cgb0` is omitted because Mooneye
+verifies it only on CGB revision 0 and records a fail on CGB ABCDE,
+the same revision-specific exclusion already applied to DMG revision 0
+boot tests. The oracle model is SameBoy CGB-E.
 
-- Cases: 180
+- Cases: 179
 - Passing: 114
-- Failing: 66
+- Failing: 65
 - Phase 2 required: 86/86
 - Phase 3 required: 99/99
-- Phase 4 required: 112/113
+- Phase 4 required: 112/112
 - Known oracle exceptions (reported separately): samesuite/apu/channel_1/channel_1_sweep_restart_2, samesuite/apu/channel_4/channel_4_freq_change
 
 | Case | Suite | Tier | Model | Protocol | Status |
@@ -131,7 +134,6 @@ on CGB ABCDE; this machine implements CGB-E post-boot DIV, which passes
 | `mooneye/emulator-only/mbc5/rom_64Mb` | mooneye | cartridge | dmg | fibonacci | pass |
 | `mooneye/emulator-only/mbc5/rom_8Mb` | mooneye | cartridge | dmg | fibonacci | pass |
 | `mooneye/misc/bits/unused_hwio-C` | mooneye | cgb | cgb | fibonacci | pass |
-| `mooneye/misc/boot_div-cgb0` | mooneye | cgb | cgb | fibonacci | fail |
 | `mooneye/misc/boot_div-cgbABCDE` | mooneye | cgb | cgb | fibonacci | pass |
 | `mooneye/misc/boot_hwio-C` | mooneye | cgb | cgb | fibonacci | pass |
 | `mooneye/misc/boot_regs-cgb` | mooneye | cgb | cgb | fibonacci | pass |
