@@ -1,0 +1,2019 @@
+# Pinned conformance inputs for gb.blood.
+# Blargg ROM binaries are fetched into conformance/roms/blargg and are not committed.
+
+[suites.blargg]
+url = "https://github.com/retrio/gb-test-roms/archive/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15.tar.gz"
+archive = "gb-test-roms-c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15.tar.gz"
+sha256 = "1e121842bc380cc69ec4d5946335c0e6656926af8a794ccc732d1b293f29e411"
+commit = "c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15"
+
+[suites.mooneye]
+url = "https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/mts-20260714-0944-31510e1.tar.gz"
+archive = "mts-20260714-0944-31510e1.tar.gz"
+sha256 = "5f0694e4e9e58441db23ff057a5ab681870d4cfaed91267e99885936db8e6f1d"
+build = "mts-20260714-0944-31510e1"
+commit = "31510e12eea6286d36eea060a6adde755e1067aa"
+
+[suites.samesuite]
+url = "https://github.com/LIJI32/SameSuite/archive/f15645fb049a47ea235f6d2c9a033e72d8087901.tar.gz"
+archive = "SameSuite-f15645fb049a47ea235f6d2c9a033e72d8087901.tar.gz"
+sha256 = "3d0f3ca03ae38fa9ec5f8f4049009a5a37f51e6366761b7fec8d9cf85899de19"
+commit = "f15645fb049a47ea235f6d2c9a033e72d8087901"
+
+[suites.acid2]
+license = "MIT"
+
+[oracle]
+name = "SameBoy"
+version = "1.0.5"
+commit = "ea667ad79aa28409f034b1fd6da7304e1844750d"
+archive_sha256 = "919125922211e630f244b979010ba394fee2b23b80147aa98c38c23c8496d365"
+
+[[cases]]
+id = "acid2/dmg-acid2-dmg"
+suite = "acid2"
+path = "conformance/roms/acid2/dmg-acid2.gb"
+source_path = "dmg-acid2.gb"
+sha256 = "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "reference-image"
+reference = "conformance/roms/acid2/reference-dmg.png"
+reference_sha256 = "ca966d50895c7efef05838590d148c2cbfd7fba57dab986f25b35b4da71abb57"
+checkpoint = 300
+
+[[cases]]
+id = "acid2/dmg-acid2-cgb"
+suite = "acid2"
+path = "conformance/roms/acid2/dmg-acid2.gb"
+source_path = "dmg-acid2.gb"
+sha256 = "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"
+model = "cgb"
+tier = "cgb"
+protocol = "reference-image"
+reference = "conformance/roms/acid2/reference-cgb.png"
+reference_sha256 = "cbf039fd613a6db3c3d830a6a1d887efbc892aea4578ffc569b61f66a9e07ced"
+checkpoint = 300
+
+[[cases]]
+id = "acid2/cgb-acid2-cgb"
+suite = "acid2"
+path = "conformance/roms/acid2/cgb-acid2.gbc"
+source_path = "cgb-acid2.gbc"
+sha256 = "197fb0bcec544f0400527fc707e0a94f55435974986e6986b424ace5de81720e"
+model = "cgb"
+tier = "cgb"
+protocol = "reference-image"
+reference = "conformance/roms/acid2/reference.png"
+reference_sha256 = "9ea9c262c5383353e77d715d021a0f7c5ccbe438f88082cb225756e50c4fdf01"
+checkpoint = 300
+
+[[cases]]
+id = "blargg/cpu_instrs"
+suite = "blargg"
+path = "conformance/roms/blargg/cpu_instrs.gb"
+source_path = "cpu_instrs/cpu_instrs.gb"
+sha256 = "8c5e12f41e0ba5bbca796944f92ffe6de28809198682c4332e38d1b3cf56fcf2"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 5400
+
+[[cases]]
+id = "blargg/instr_timing"
+suite = "blargg"
+path = "conformance/roms/blargg/instr_timing.gb"
+source_path = "instr_timing/instr_timing.gb"
+sha256 = "646067b3d6c79fda810e9c3f1cb7c0efd5abb0a7ac06437c54e65720c15d9925"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "blargg/mem_timing"
+suite = "blargg"
+path = "conformance/roms/blargg/mem_timing.gb"
+source_path = "mem_timing/mem_timing.gb"
+sha256 = "791cb418fd054b482a6ada5017e2405b96c2373a0f3914c6b23afeee76fa98ce"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "blargg/halt_bug"
+suite = "blargg"
+path = "conformance/roms/blargg/halt_bug.gb"
+source_path = "halt_bug.gb"
+sha256 = "ddebfb81f992132954a5580e16cfb97346a4e061c762634d7701328e23fea7c6"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "blargg/oam_bug"
+suite = "blargg"
+path = "conformance/roms/blargg/oam_bug.gb"
+source_path = "oam_bug/oam_bug.gb"
+sha256 = "21f0e7af73e525d14ca242ba28f97d4d381a40a61b3466dd6b4cae3e502e1ea1"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 3600
+
+[[cases]]
+id = "blargg/interrupt_time"
+suite = "blargg"
+path = "conformance/roms/blargg/interrupt_time.gb"
+source_path = "interrupt_time/interrupt_time.gb"
+sha256 = "1a8f8f3bc609a92a5838214c00906c81e7cc77b3b9a63be5a1ec6d513f234929"
+model = "dmg"
+tier = "cpu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "blargg/dmg_sound"
+suite = "blargg"
+path = "conformance/roms/blargg/dmg_sound.gb"
+source_path = "dmg_sound/dmg_sound.gb"
+sha256 = "c34e740664eb14b42c39750434e3e105fc92d774a98fb671594a48e972401630"
+model = "dmg"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 4200
+
+[[cases]]
+id = "blargg/cgb_sound"
+suite = "blargg"
+path = "conformance/roms/blargg/cgb_sound.gb"
+source_path = "cgb_sound/cgb_sound.gb"
+sha256 = "de2101eb718a2bf5f778df76e73a63f4598d9b471559f9a85adc26efa692053b"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 4200
+
+[[cases]]
+id = "mooneye/acceptance/add_sp_e_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/add_sp_e_timing.gb"
+source_path = "acceptance/add_sp_e_timing.gb"
+sha256 = "bf736cb8fc06949ba2b16d68ab831e9e6a726a8521ff25ea4257d7cb3499839e"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/bits/mem_oam"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/bits/mem_oam.gb"
+source_path = "acceptance/bits/mem_oam.gb"
+sha256 = "eba5d165aaa55e7d4a1d1d910ea312a55c78157923c29fbbc34031709390f1de"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/bits/reg_f"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/bits/reg_f.gb"
+source_path = "acceptance/bits/reg_f.gb"
+sha256 = "4b193e887ee3ac82b38b796729e1503e9a78da3e1140f8bd5600d0884f2e2627"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/bits/unused_hwio-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/bits/unused_hwio-GS.gb"
+source_path = "acceptance/bits/unused_hwio-GS.gb"
+sha256 = "1588928b71c596e41c58c9f414a18a0f906c0bf82a1dfde9d4cefc624a2d193d"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/boot_div-dmgABCmgb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/boot_div-dmgABCmgb.gb"
+source_path = "acceptance/boot_div-dmgABCmgb.gb"
+sha256 = "ef2cd0ac53dd2f656461e9b29e95aaef44a843379a2337c168f1832c488242d3"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/boot_hwio-dmgABCmgb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/boot_hwio-dmgABCmgb.gb"
+source_path = "acceptance/boot_hwio-dmgABCmgb.gb"
+sha256 = "39f29e27e803bab7ae789bd7dfd556a9df9bc65a825206745aca3f30e4887456"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/boot_regs-dmgABC"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/boot_regs-dmgABC.gb"
+source_path = "acceptance/boot_regs-dmgABC.gb"
+sha256 = "50b4869bfdf6f69e14f82ac4d673c1983b29439157cf84bb422268069766c3c5"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/call_cc_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/call_cc_timing.gb"
+source_path = "acceptance/call_cc_timing.gb"
+sha256 = "2ef47505ed501128071b490174dccb6904ee6037f88723ed98a23382eee7b4d1"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/call_cc_timing2"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/call_cc_timing2.gb"
+source_path = "acceptance/call_cc_timing2.gb"
+sha256 = "67d84fc4d97c64399118ef3483a455fe7269d6fdf7f9840f6a00a9596d838a8c"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/call_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/call_timing.gb"
+source_path = "acceptance/call_timing.gb"
+sha256 = "249f524368b8b9bbaa7e05b36f29a5210137d61d59889b596ea505d42e6b749b"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/call_timing2"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/call_timing2.gb"
+source_path = "acceptance/call_timing2.gb"
+sha256 = "d7ee4ceae48ef630c43a8e960c923b951f492250d9f5e28c1795705692051b47"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/di_timing-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/di_timing-GS.gb"
+source_path = "acceptance/di_timing-GS.gb"
+sha256 = "618dd8f765c71c0f299cd124d8596d12da9ef987e800a45ac5c4b98fd240c54d"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/div_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/div_timing.gb"
+source_path = "acceptance/div_timing.gb"
+sha256 = "382a9cd42a60ef0a3f03ef834d476a32907f1b3a42b40de5bd3d9705ae9a9734"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ei_sequence"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ei_sequence.gb"
+source_path = "acceptance/ei_sequence.gb"
+sha256 = "dcd7f37e8fe7d8eb38cab6732a5826e0bb0278fd1e1d9e297c28d205da1b69e1"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ei_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ei_timing.gb"
+source_path = "acceptance/ei_timing.gb"
+sha256 = "e5fa88f83727e79912f2c69b91b8e3c1351c0b50ac26203a60c7a6c21e825dbc"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/halt_ime0_ei"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/halt_ime0_ei.gb"
+source_path = "acceptance/halt_ime0_ei.gb"
+sha256 = "0768fd3e698047f5ec2631b5a830558f0ac14bd9cb0ef0ebcc409b00d69adb4d"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/halt_ime0_nointr_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/halt_ime0_nointr_timing.gb"
+source_path = "acceptance/halt_ime0_nointr_timing.gb"
+sha256 = "40a1e614d77a881672b7c20420aed6b121ad9d3977d71a08fd9bb92ee8f010cf"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/halt_ime1_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/halt_ime1_timing.gb"
+source_path = "acceptance/halt_ime1_timing.gb"
+sha256 = "09d9be4ebdd7645a6b208f18b1354f4b75420ae567dcf27ac404ed6f934d2efa"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/halt_ime1_timing2-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/halt_ime1_timing2-GS.gb"
+source_path = "acceptance/halt_ime1_timing2-GS.gb"
+sha256 = "10f0f35025d9d648831eaa7b1bfc42251fe26cf130ee483e6baac88d20c01581"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/if_ie_registers"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/if_ie_registers.gb"
+source_path = "acceptance/if_ie_registers.gb"
+sha256 = "d055b2b4c44902cf827296a06b17cea4f2c84f6b7d540c777cb1d1049ef35e61"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/instr/daa"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/instr/daa.gb"
+source_path = "acceptance/instr/daa.gb"
+sha256 = "1498d92d70592a07a2493ef764609916616f0b023b21408189e277201e6c14c1"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/interrupts/ie_push"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/interrupts/ie_push.gb"
+source_path = "acceptance/interrupts/ie_push.gb"
+sha256 = "f80df1b48ca2f81d4ec43b9c66be5f0b30f0d409603d256cc5c7cfc6241c0120"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/intr_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/intr_timing.gb"
+source_path = "acceptance/intr_timing.gb"
+sha256 = "a795a190830104a4a231935d3bd16e64a1088bb79084f80bf7d9946ca93d873d"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/jp_cc_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/jp_cc_timing.gb"
+source_path = "acceptance/jp_cc_timing.gb"
+sha256 = "8747fa6f969c8ac153a79b37abd2abac5ea98dbe142d5e77e074adec6e9fd481"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/jp_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/jp_timing.gb"
+source_path = "acceptance/jp_timing.gb"
+sha256 = "514ba4b96355f5074b63feb159a06af85f4fbea412a2d49599c19ea3781712e0"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ld_hl_sp_e_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ld_hl_sp_e_timing.gb"
+source_path = "acceptance/ld_hl_sp_e_timing.gb"
+sha256 = "fe22571b9aee1681b81b31055b3773574ba11eb838550fd86e0e773cb0f4240e"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma/basic"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma/basic.gb"
+source_path = "acceptance/oam_dma/basic.gb"
+sha256 = "326b747cac8cc96b62d6ee508e73b87eda24bfe29553d3d32e719f3b6d76c97c"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma/reg_read"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma/reg_read.gb"
+source_path = "acceptance/oam_dma/reg_read.gb"
+sha256 = "006516fcb302867a2848b47529208ef530669c6445e41d4f3d2dbd33995154a3"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma/sources-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma/sources-GS.gb"
+source_path = "acceptance/oam_dma/sources-GS.gb"
+sha256 = "35a38c640047c38b63da0b929f9d744914ee53555e7ccc6853bcc0e82185f11e"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma_restart"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma_restart.gb"
+source_path = "acceptance/oam_dma_restart.gb"
+sha256 = "5234eaaa78fcf722a4c8d32bb4f108c65c24e327d062315c6b61f60e535e25de"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma_start"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma_start.gb"
+source_path = "acceptance/oam_dma_start.gb"
+sha256 = "7c39f8f6f8043fe0ea289d8015b3e72c125ac302a22159b49514dd4e78d89dd3"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/oam_dma_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/oam_dma_timing.gb"
+source_path = "acceptance/oam_dma_timing.gb"
+sha256 = "e8477c5da80e4fb7999da08abf01ad2438d65fb308a8f0c36b0c7e464c0ad0e0"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/pop_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/pop_timing.gb"
+source_path = "acceptance/pop_timing.gb"
+sha256 = "4b658ab238b46319f24fa890faf9f337f03ce8769c05be6540742c9aaaf5773a"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/hblank_ly_scx_timing-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/hblank_ly_scx_timing-GS.gb"
+source_path = "acceptance/ppu/hblank_ly_scx_timing-GS.gb"
+sha256 = "3adec9174d16b7a4cece42e5525e4363ff956c19070600aa9344de68b0885449"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_1_2_timing-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_1_2_timing-GS.gb"
+source_path = "acceptance/ppu/intr_1_2_timing-GS.gb"
+sha256 = "3bac47fc79ce514fd7f6bbe0d87f1160b91a5292be27fee7bc3bcea6bc171ee9"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_2_0_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_2_0_timing.gb"
+source_path = "acceptance/ppu/intr_2_0_timing.gb"
+sha256 = "6ea58d6940ad2dde6d20ef1fc63f1da83bdff842672d757a7a2377a3d0cfb7ff"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_2_mode0_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_2_mode0_timing.gb"
+source_path = "acceptance/ppu/intr_2_mode0_timing.gb"
+sha256 = "be1555d577506073ba1ec4717060aa24075c02b9c787b874623a98bf2ac2da6e"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_2_mode0_timing_sprites"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_2_mode0_timing_sprites.gb"
+source_path = "acceptance/ppu/intr_2_mode0_timing_sprites.gb"
+sha256 = "52b10bb0d3073ec35d6bc4f0129fcabb788e4d11ea765163a49d519121d5169e"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_2_mode3_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_2_mode3_timing.gb"
+source_path = "acceptance/ppu/intr_2_mode3_timing.gb"
+sha256 = "b5cb7d22162e3ed6fa2dafeaa487cf1d1c042b5e8a3a9877823c33b578b9c31e"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/intr_2_oam_ok_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/intr_2_oam_ok_timing.gb"
+source_path = "acceptance/ppu/intr_2_oam_ok_timing.gb"
+sha256 = "38d7acfddce357c8b084f9bb647d6ffc99d1fb85d7a312c2db2c348ba888f7ff"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/lcdon_timing-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/lcdon_timing-GS.gb"
+source_path = "acceptance/ppu/lcdon_timing-GS.gb"
+sha256 = "2a9d46b61935ae1a2332abd419bd6d63c2c48697b96ad547c859c207cf531e2f"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/lcdon_write_timing-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/lcdon_write_timing-GS.gb"
+source_path = "acceptance/ppu/lcdon_write_timing-GS.gb"
+sha256 = "e28b34cef8b5d58bf19e058be2206309129a5896568e918b6b11b6c61dce2a51"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/stat_irq_blocking"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/stat_irq_blocking.gb"
+source_path = "acceptance/ppu/stat_irq_blocking.gb"
+sha256 = "604436aeb6a37badd71be0fafa526307345f1de6af757193f11fc77e09a01fc7"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/stat_lyc_onoff"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/stat_lyc_onoff.gb"
+source_path = "acceptance/ppu/stat_lyc_onoff.gb"
+sha256 = "29f04aaf6b26085bca1dccfab648fb44fbf57d4aa923bca75a30167e45d8670e"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ppu/vblank_stat_intr-GS"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ppu/vblank_stat_intr-GS.gb"
+source_path = "acceptance/ppu/vblank_stat_intr-GS.gb"
+sha256 = "f7de9a3ef1399f73ad16ef23dccf05d38cbd62373215608ee5da53a35850436e"
+model = "dmg"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/push_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/push_timing.gb"
+source_path = "acceptance/push_timing.gb"
+sha256 = "f764ee5053f4d1f84896ec3ff8761e30beded493d204566e3e5b20af736179f9"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/rapid_di_ei"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/rapid_di_ei.gb"
+source_path = "acceptance/rapid_di_ei.gb"
+sha256 = "4bcfbee2dcdca7895afff7947742ec942166aeb4899f07995863149ef360f7f0"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ret_cc_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ret_cc_timing.gb"
+source_path = "acceptance/ret_cc_timing.gb"
+sha256 = "eb95fe488131f625c656631b0188484f3126d80944584128dc514aaf95111fb6"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/ret_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/ret_timing.gb"
+source_path = "acceptance/ret_timing.gb"
+sha256 = "cfb13c7aa11ff299402530c021fe93bd6f51769433757fd32e46985eb1296206"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/reti_intr_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/reti_intr_timing.gb"
+source_path = "acceptance/reti_intr_timing.gb"
+sha256 = "a98440bfb0e4f29ef762515e4b842e2777bc35445a30903ed86799cf18dc5c55"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/reti_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/reti_timing.gb"
+source_path = "acceptance/reti_timing.gb"
+sha256 = "bb90e11fdb8e40f8d69c94aff300c65ea28e74fd212316a477edbb2325a61eb0"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/rst_timing"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/rst_timing.gb"
+source_path = "acceptance/rst_timing.gb"
+sha256 = "8ba26360bad21b451f36551863e60831f98e3de1308ae6bf2aee7a73973c99c2"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/serial/boot_sclk_align-dmgABCmgb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/serial/boot_sclk_align-dmgABCmgb.gb"
+source_path = "acceptance/serial/boot_sclk_align-dmgABCmgb.gb"
+sha256 = "14c48977ddf9c734d53c23ad435a21d2db7fbd90411f99d2c7713b2335e55778"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/div_write"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/div_write.gb"
+source_path = "acceptance/timer/div_write.gb"
+sha256 = "2be1e4da6fa24b9123d2a8bae47dd0d6f5e97e1855186c0c0f49e6d213eebfff"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/rapid_toggle"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/rapid_toggle.gb"
+source_path = "acceptance/timer/rapid_toggle.gb"
+sha256 = "59fe311058895c39475f74bcffb7d4f29272edb74e75d2cfe860c1a9d033b68a"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim00"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim00.gb"
+source_path = "acceptance/timer/tim00.gb"
+sha256 = "2193036c1628efd9ba86e5729292ef716d6ff3178cfa2abb9797709cd40252e8"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim00_div_trigger"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim00_div_trigger.gb"
+source_path = "acceptance/timer/tim00_div_trigger.gb"
+sha256 = "5cafdf474dfa7507b0db596118ad7bc65a6d5d652ee4232263dd028e7f2462b7"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim01"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim01.gb"
+source_path = "acceptance/timer/tim01.gb"
+sha256 = "b6f5043eae7fd2b2c3dc098ff16f664c8eb5699523616d84274669cf90c17fe7"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim01_div_trigger"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim01_div_trigger.gb"
+source_path = "acceptance/timer/tim01_div_trigger.gb"
+sha256 = "73c1e2677a2a122a285aa052e232153b133873c68cbcbf1cf41aa3d0a1b80a96"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim10"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim10.gb"
+source_path = "acceptance/timer/tim10.gb"
+sha256 = "fe3b0b292341d5ff26c9db3f6c9f3ba8a3d6e8b63977c61767a457962bd1faed"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim10_div_trigger"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim10_div_trigger.gb"
+source_path = "acceptance/timer/tim10_div_trigger.gb"
+sha256 = "d83c7acf20a0315486ed77db4f873db40fff6099564f8e250df66274a304b1b9"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim11"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim11.gb"
+source_path = "acceptance/timer/tim11.gb"
+sha256 = "624fd3ad3ede2790095162cfa212e488825072a0ecc287ff0e88da6c5d7040f1"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tim11_div_trigger"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tim11_div_trigger.gb"
+source_path = "acceptance/timer/tim11_div_trigger.gb"
+sha256 = "3f60bc3d2ba63bd9209706332dd6d0ef59ad09ada8dede0caa9e2e5132ed102e"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tima_reload"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tima_reload.gb"
+source_path = "acceptance/timer/tima_reload.gb"
+sha256 = "1ca70c725bd1e027b07d3058839bd140eccddd9f4ca41305c4f8ab3acaff8a98"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tima_write_reloading"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tima_write_reloading.gb"
+source_path = "acceptance/timer/tima_write_reloading.gb"
+sha256 = "7d9a6d5ada792596621f8bfdf257112887b2dd01d98e0f91a253afd6e05d0540"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/acceptance/timer/tma_write_reloading"
+suite = "mooneye"
+path = "conformance/roms/mooneye/acceptance/timer/tma_write_reloading.gb"
+source_path = "acceptance/timer/tma_write_reloading.gb"
+sha256 = "e48ff98d4f363b92e92bdabe86253fcf63f648964e3a61e73d52aedcba3e5ab2"
+model = "dmg"
+tier = "cpu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/bits_bank1"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/bits_bank1.gb"
+source_path = "emulator-only/mbc1/bits_bank1.gb"
+sha256 = "77c698cb537d22ab00bef3907499853b415d6f03f2572c1e8f199dee9936f74b"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/bits_bank2"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/bits_bank2.gb"
+source_path = "emulator-only/mbc1/bits_bank2.gb"
+sha256 = "52cde75b4ec3c597ad112af1e24bc686e8354c9ed63f3df2cb571afa49f7ff38"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/bits_mode"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/bits_mode.gb"
+source_path = "emulator-only/mbc1/bits_mode.gb"
+sha256 = "68417ce068e9b94ab14b2dfbd3953d57c3110bc9c9e50dac69f3bdda665b68be"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/bits_ramg"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/bits_ramg.gb"
+source_path = "emulator-only/mbc1/bits_ramg.gb"
+sha256 = "14815d18d1ddb23c6a1e46c70ab3bbf273bf1c3aec580036362e576de0783675"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/multicart_rom_8Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/multicart_rom_8Mb.gb"
+source_path = "emulator-only/mbc1/multicart_rom_8Mb.gb"
+sha256 = "71147f75818877994cca6a0c4c3f9fedacdd50466e1134b743e9d79844995192"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/ram_256kb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/ram_256kb.gb"
+source_path = "emulator-only/mbc1/ram_256kb.gb"
+sha256 = "c6fdd46418adb4b23356740a8e2bc849c65e4a19605d290f07c49e73048a8037"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/ram_64kb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/ram_64kb.gb"
+source_path = "emulator-only/mbc1/ram_64kb.gb"
+sha256 = "df747907b4639a91cf4b61a3d342f0c7728b6e618e66ea569c6311d312f86e36"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_16Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_16Mb.gb"
+source_path = "emulator-only/mbc1/rom_16Mb.gb"
+sha256 = "1e6caad540828cf79a9928ed49b8709a56ba4d7436f7fded6fcf005dbfd71a2a"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_1Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_1Mb.gb"
+source_path = "emulator-only/mbc1/rom_1Mb.gb"
+sha256 = "22e19e9222b7c531480ab0b569c0a3d9c478cd4128d5a4dc579d39a7cc2d7384"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_2Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_2Mb.gb"
+source_path = "emulator-only/mbc1/rom_2Mb.gb"
+sha256 = "1bebe8536ed6179854230239d0b1f67c7d8e5d7aa59877487465bc0154ced5c6"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_4Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_4Mb.gb"
+source_path = "emulator-only/mbc1/rom_4Mb.gb"
+sha256 = "6ba3f62b876becde96dfd130ba050962d7ac5b526d0beb3add738693d1c3526b"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_512kb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_512kb.gb"
+source_path = "emulator-only/mbc1/rom_512kb.gb"
+sha256 = "9848621544e7acfade18694bbf430b713a552ce95dd1d59d04c0c49852b78d4b"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc1/rom_8Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc1/rom_8Mb.gb"
+source_path = "emulator-only/mbc1/rom_8Mb.gb"
+sha256 = "318a9849f2c1a135fa6dbfd8916dda671c58d65fc305d101a5a15e3227fe61cf"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/bits_ramg"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/bits_ramg.gb"
+source_path = "emulator-only/mbc2/bits_ramg.gb"
+sha256 = "6b112253bf92c83da4fedc7dc29ee6457ea88ee9ed15de71fddc9714440129c9"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/bits_romb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/bits_romb.gb"
+source_path = "emulator-only/mbc2/bits_romb.gb"
+sha256 = "7d7684f05ce489be7485dfe0b2e789f8c85b317e981637afb2813047002b8e7c"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/bits_unused"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/bits_unused.gb"
+source_path = "emulator-only/mbc2/bits_unused.gb"
+sha256 = "14813cb3305e52ecfd84887797ed606b6b804db68196397bb6a7cd0d824d57b3"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/ram"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/ram.gb"
+source_path = "emulator-only/mbc2/ram.gb"
+sha256 = "dc039f0796c35bc749d564610aee7cace339560555298256e4824e915a38c141"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/rom_1Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/rom_1Mb.gb"
+source_path = "emulator-only/mbc2/rom_1Mb.gb"
+sha256 = "d1f772ae92234265bc54a023924ac98d4efcb1b59b3c8c2f388afbaca19969d7"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/rom_2Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/rom_2Mb.gb"
+source_path = "emulator-only/mbc2/rom_2Mb.gb"
+sha256 = "0463c1a364b717d10680e58b2e95854dadcacbdfabe9f7d39f17eb826ef42e69"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc2/rom_512kb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc2/rom_512kb.gb"
+source_path = "emulator-only/mbc2/rom_512kb.gb"
+sha256 = "4748aeda444bee6520e1bd2268870b53c080a61adc4039c8f32eb101a03df635"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_16Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_16Mb.gb"
+source_path = "emulator-only/mbc5/rom_16Mb.gb"
+sha256 = "315ac9d9d7a3adda80f5fa8dee5826912bd99961e9539bd39ca8b440464ae794"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_1Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_1Mb.gb"
+source_path = "emulator-only/mbc5/rom_1Mb.gb"
+sha256 = "5170771b8183f7e5e10c2f40d7b3e18d170657b5906305caf111776e2277b425"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_2Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_2Mb.gb"
+source_path = "emulator-only/mbc5/rom_2Mb.gb"
+sha256 = "e93c53a71292b0066cba749a46fde2119b8733580b403189d3987e922588f0ca"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_32Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_32Mb.gb"
+source_path = "emulator-only/mbc5/rom_32Mb.gb"
+sha256 = "665b18d5e876f527e2c05579f7166641539fe895522711906c468f75bd00ec90"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_4Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_4Mb.gb"
+source_path = "emulator-only/mbc5/rom_4Mb.gb"
+sha256 = "188410388f84a5569c2a9f9d6c6e9e269f40d831ea4b718c0ae251d518ecf8c3"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_512kb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_512kb.gb"
+source_path = "emulator-only/mbc5/rom_512kb.gb"
+sha256 = "6aad3b6b80f5b7308e79ef1acda4a045febe1eddf5021cecc3873d63c3e734ff"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_64Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_64Mb.gb"
+source_path = "emulator-only/mbc5/rom_64Mb.gb"
+sha256 = "e02ff0175932f76e01421a11b202a3840eb4dad70d735819b7dca45aedefe3c5"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/emulator-only/mbc5/rom_8Mb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/emulator-only/mbc5/rom_8Mb.gb"
+source_path = "emulator-only/mbc5/rom_8Mb.gb"
+sha256 = "81e32dc0cfe3940f3be759b1206ac5c46ca42acc64b7848e7de586ec1aa1973e"
+model = "dmg"
+tier = "cartridge"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/bits/unused_hwio-C"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/bits/unused_hwio-C.gb"
+source_path = "misc/bits/unused_hwio-C.gb"
+sha256 = "0d66303d0035fcf9dd3cbb9698952a668f50fb2f3d3e290598712a3a2ae35a5b"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/boot_div-cgb0"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/boot_div-cgb0.gb"
+source_path = "misc/boot_div-cgb0.gb"
+sha256 = "b23832fc1719e1f4e211cbd546fecbb201d738641fc20a2271e85c5bb1d5fca9"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/boot_div-cgbABCDE"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/boot_div-cgbABCDE.gb"
+source_path = "misc/boot_div-cgbABCDE.gb"
+sha256 = "b5b2f6762cc1cbb423b561498a6ad7db88daa81161924bed86b37182438623df"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/boot_hwio-C"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/boot_hwio-C.gb"
+source_path = "misc/boot_hwio-C.gb"
+sha256 = "dcc7b577b5dee89111c17654e6fb31241692ff380fb11ae6038326be7a9408cc"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/boot_regs-cgb"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/boot_regs-cgb.gb"
+source_path = "misc/boot_regs-cgb.gb"
+sha256 = "9b466c875eec05e7d31e643ae3c5d7bb411f3e1f0bf14d15352c355db2ef348a"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "mooneye/misc/ppu/vblank_stat_intr-C"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/ppu/vblank_stat_intr-C.gb"
+source_path = "misc/ppu/vblank_stat_intr-C.gb"
+sha256 = "20c6925c49226416d7f06941ff734664120e1d20e1e674bba230aa202ed350be"
+model = "cgb"
+tier = "dmg-ppu"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_align"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_align.gb"
+source_path = "apu/channel_1/channel_1_align.gb"
+sha256 = "e9c88f708731a617396185bf51b73b66d3f62b1b227b3dad98c6f1fd28684cc9"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_align_cpu"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_align_cpu.gb"
+source_path = "apu/channel_1/channel_1_align_cpu.gb"
+sha256 = "2f238d0964c2b18dbb62b7510cf3d8d1c4488cf3ed0df00f1abbcb36744f4044"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_delay.gb"
+source_path = "apu/channel_1/channel_1_delay.gb"
+sha256 = "b16e78d2f36dd37b4160097f9a46991a24cfe898d9f53575e24105c8876b9890"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_duty"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_duty.gb"
+source_path = "apu/channel_1/channel_1_duty.gb"
+sha256 = "6c28533f5565ec086c41a11f6b6c51090ecd79423968b76475c7129eb813d4f5"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_duty_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_duty_delay.gb"
+source_path = "apu/channel_1/channel_1_duty_delay.gb"
+sha256 = "599bcb930bf9362b5a15e17d8b6ccd611745db203a29d4465886e4fbb9c3f318"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_freq_change"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_freq_change.gb"
+source_path = "apu/channel_1/channel_1_freq_change.gb"
+sha256 = "300f55a78caf6ea636c17ab2c7f4b36ce4c6e824a8888f7dfa2dc014ba5b5fed"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_freq_change_timing-cgbDE"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_freq_change_timing-cgbDE.gb"
+source_path = "apu/channel_1/channel_1_freq_change_timing-cgbDE.gb"
+sha256 = "63a42c8b280494fdf728154f3aa04ae2fa549d62777e88b2f836e2ed3bac7381"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_nrx2_glitch"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_nrx2_glitch.gb"
+source_path = "apu/channel_1/channel_1_nrx2_glitch.gb"
+sha256 = "8909f1a9e1292b63846de762389df3c06526b64a07bb12d009fd99d1428764e2"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_nrx2_speed_change"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_nrx2_speed_change.gb"
+source_path = "apu/channel_1/channel_1_nrx2_speed_change.gb"
+sha256 = "605486c78f2577662fa755d592d4d884915c2f752b77a488219949c2d235fc74"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_restart.gb"
+source_path = "apu/channel_1/channel_1_restart.gb"
+sha256 = "a52daac1ca4aeddc767ace3f6996c2d505362416ee177c7695d07a92bb1c245e"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_restart_nrx2_glitch"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_restart_nrx2_glitch.gb"
+source_path = "apu/channel_1/channel_1_restart_nrx2_glitch.gb"
+sha256 = "3f2d221be0ef559417131120192a22ae7cd4f458a2bde7bb3f86b12ece53536f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_stop_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_stop_div.gb"
+source_path = "apu/channel_1/channel_1_stop_div.gb"
+sha256 = "ce4eed3204f1b99331bf9c3c8da1ab224001f9d5a8ff7ce266ad8b2edd24dda8"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_stop_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_stop_restart.gb"
+source_path = "apu/channel_1/channel_1_stop_restart.gb"
+sha256 = "d25c60a727da005879f938e6efb44bb32e10c429f9f6da9da300885844115259"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_sweep"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_sweep.gb"
+source_path = "apu/channel_1/channel_1_sweep.gb"
+sha256 = "4d493597594cb460e902a8b97803e5ac80184ba5d4dadf87f24bc05310719e80"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_sweep_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_sweep_restart.gb"
+source_path = "apu/channel_1/channel_1_sweep_restart.gb"
+sha256 = "7f8500f6eb3ef5488c4e38d5ce87c95acada4de4a903c96fb443e8029767b9dd"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_sweep_restart_2"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_sweep_restart_2.gb"
+source_path = "apu/channel_1/channel_1_sweep_restart_2.gb"
+sha256 = "ef19a199364032c4c77d04c90f0b3731c15db8134b63532027bd9679e38eab67"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+oracle_exception = true
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_volume"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_volume.gb"
+source_path = "apu/channel_1/channel_1_volume.gb"
+sha256 = "8a84b3fc6e98f98a2e069757db38d010fa16976c3c75c8bca07587cdea82729f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_1/channel_1_volume_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_1/channel_1_volume_div.gb"
+source_path = "apu/channel_1/channel_1_volume_div.gb"
+sha256 = "ef7cdb8b06f6a6bb2a21d5352d96d89acb1cccf55e4378c325603f3e5b7a3007"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_align"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_align.gb"
+source_path = "apu/channel_2/channel_2_align.gb"
+sha256 = "f4fcad926787eec1a8e4d6e9bde64fa33dbc3d833abbb393376d0bc005c50f57"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_align_cpu"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_align_cpu.gb"
+source_path = "apu/channel_2/channel_2_align_cpu.gb"
+sha256 = "672e52fc289651863a2c1c7130a73758a833d2c4ca572bd070a264ee68eff49e"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_delay.gb"
+source_path = "apu/channel_2/channel_2_delay.gb"
+sha256 = "2dfafe594dd52b4bec354823a0bcab9bad34ae34da0e651f7ce12144f0c452f6"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_duty"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_duty.gb"
+source_path = "apu/channel_2/channel_2_duty.gb"
+sha256 = "534fdb4a29fcaef9a3e8a5e276121f23a984b69189193936b151808433121e62"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_duty_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_duty_delay.gb"
+source_path = "apu/channel_2/channel_2_duty_delay.gb"
+sha256 = "4a78dfa92f43907538f440d418f082a300a48f1d9b4c7d47258edd18367c4c66"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_freq_change"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_freq_change.gb"
+source_path = "apu/channel_2/channel_2_freq_change.gb"
+sha256 = "315f7c5613136a78a45acdc273ad5550ac78f8e627dba7b2fe47c3beb94773e3"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_nrx2_glitch"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_nrx2_glitch.gb"
+source_path = "apu/channel_2/channel_2_nrx2_glitch.gb"
+sha256 = "9c5e9e11fea416fcf89d4cae294c0c1cd647b6548cee69cc8e93097c40fe70c4"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_nrx2_speed_change"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_nrx2_speed_change.gb"
+source_path = "apu/channel_2/channel_2_nrx2_speed_change.gb"
+sha256 = "26ffdf03ed8bbc67088a97f2bac148306e1982f7dd17db9469a01b80aaf63a4b"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_restart.gb"
+source_path = "apu/channel_2/channel_2_restart.gb"
+sha256 = "2bf364574f283042143cbd934b92b81e05c19ebb96c390f34e157c68e50f083f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_restart_nrx2_glitch"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_restart_nrx2_glitch.gb"
+source_path = "apu/channel_2/channel_2_restart_nrx2_glitch.gb"
+sha256 = "49df5c57ebb837105703916859a6eac3d5cd836c2bde373ef567296cb2c4d06c"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_stop_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_stop_div.gb"
+source_path = "apu/channel_2/channel_2_stop_div.gb"
+sha256 = "08f6b5abf42a23ae34e3c1dd6e8ee67a7357cf317b80e495b3a2cf049c5d904f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_stop_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_stop_restart.gb"
+source_path = "apu/channel_2/channel_2_stop_restart.gb"
+sha256 = "6b97cabca8be8057cc62a939e9d9b1220557c7332cfbfbca6acaffa02312ab78"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_volume"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_volume.gb"
+source_path = "apu/channel_2/channel_2_volume.gb"
+sha256 = "5ef6b219eaa4f43170b7e6ab187491b70c08901cf599ca97227701239a376027"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_2/channel_2_volume_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_2/channel_2_volume_div.gb"
+source_path = "apu/channel_2/channel_2_volume_div.gb"
+sha256 = "dc27c7fc592c1089d0ee2a64b2e5ac38520f21db4cffcafd6295674681828b67"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_and_glitch"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_and_glitch.gb"
+source_path = "apu/channel_3/channel_3_and_glitch.gb"
+sha256 = "d07ee8d128b5cf14d913f5344551cd55dd16c88217cdad127d95c91bc424646d"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_delay.gb"
+source_path = "apu/channel_3/channel_3_delay.gb"
+sha256 = "aa08304186969c186f163ebd517189ee530727fb39b07c6fcad5ba5aa9aa9cd2"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_first_sample"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_first_sample.gb"
+source_path = "apu/channel_3/channel_3_first_sample.gb"
+sha256 = "464b7139b6c2147fa0984006d32507559972404f538e53408369c1c337b1b6e7"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_freq_change_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_freq_change_delay.gb"
+source_path = "apu/channel_3/channel_3_freq_change_delay.gb"
+sha256 = "57677d9e859a90f62e0330098d72c1ae5f95883c57e2b4e9ce9b81118a9abbee"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_restart_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_restart_delay.gb"
+source_path = "apu/channel_3/channel_3_restart_delay.gb"
+sha256 = "b75a2ba1e73b292a777e016e340970676e0931562d71c5fef3bd8a55f9203745"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_restart_during_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_restart_during_delay.gb"
+source_path = "apu/channel_3/channel_3_restart_during_delay.gb"
+sha256 = "a9351488051707194629a160ad9955e177c42419ac3f1f528a7c273e685a0c6a"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_restart_stop_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_restart_stop_delay.gb"
+source_path = "apu/channel_3/channel_3_restart_stop_delay.gb"
+sha256 = "6089c9eb877c55672b0925cae3ab08b4401ae9b7cc8c2705dcc4566870a36c76"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_shift_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_shift_delay.gb"
+source_path = "apu/channel_3/channel_3_shift_delay.gb"
+sha256 = "1a6ed6d3d6179da890d921155525fcd7f0cc54ee13612f49418e9a16988ab6eb"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_shift_skip_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_shift_skip_delay.gb"
+source_path = "apu/channel_3/channel_3_shift_skip_delay.gb"
+sha256 = "824ce5de007b22c8e6be9d97be9a3bd118cd3bf2ed0e4e33d5d0447989ffd36e"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_stop_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_stop_delay.gb"
+source_path = "apu/channel_3/channel_3_stop_delay.gb"
+sha256 = "7350671b8a200a34ebc45144a84ae273e25a0f81a860d491dee5f6e7fb91d31d"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_stop_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_stop_div.gb"
+source_path = "apu/channel_3/channel_3_stop_div.gb"
+sha256 = "0044649ce158e4e9d4a8664801c517b52670e1d87f706626876a4f5e11ee5244"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_wave_ram_dac_on_rw"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_wave_ram_dac_on_rw.gb"
+source_path = "apu/channel_3/channel_3_wave_ram_dac_on_rw.gb"
+sha256 = "bb5e2bec309ae687373749c22c874c716e60dffc17dc8b3002066389dc154c55"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_wave_ram_locked_write"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_wave_ram_locked_write.gb"
+source_path = "apu/channel_3/channel_3_wave_ram_locked_write.gb"
+sha256 = "559d3a47d8589bae82843fa635a7a93a38a276629788ff6ec25e54096d0cb086"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_3/channel_3_wave_ram_sync"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_3/channel_3_wave_ram_sync.gb"
+source_path = "apu/channel_3/channel_3_wave_ram_sync.gb"
+sha256 = "20af000aef4866a87805d1e3b1fbde1db6f3c811ae07d7ff250fc95cce3d114a"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_align"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_align.gb"
+source_path = "apu/channel_4/channel_4_align.gb"
+sha256 = "861ddb52f870fd323cf6f0a6f8f99b6217a694654087bf2080cbb354a9d51a34"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_delay"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_delay.gb"
+source_path = "apu/channel_4/channel_4_delay.gb"
+sha256 = "b131d23e301128e9983937aa08d6cb6388666f1b2122a16d310bc68ddf11e88f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_equivalent_frequencies"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_equivalent_frequencies.gb"
+source_path = "apu/channel_4/channel_4_equivalent_frequencies.gb"
+sha256 = "3553295a9b4cef019f605643171326f8fab8ebc3d787c920702d0d6ee4548d75"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_freq_change"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_freq_change.gb"
+source_path = "apu/channel_4/channel_4_freq_change.gb"
+sha256 = "fc7a0aefecddd0913e7506fae3756b8976acbbbffd8543d14b03057fabaa83db"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+oracle_exception = true
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_frequency_alignment"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_frequency_alignment.gb"
+source_path = "apu/channel_4/channel_4_frequency_alignment.gb"
+sha256 = "45980ab777ad17fab7d0cb6e21f6297f210b3bbe1b62a297adbdf3354f10d70f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr.gb"
+source_path = "apu/channel_4/channel_4_lfsr.gb"
+sha256 = "03bfada7a305dd54dc979d4887c1fae9286fb5e6aef7645b2c07f57185497faf"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr15"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr15.gb"
+source_path = "apu/channel_4/channel_4_lfsr15.gb"
+sha256 = "3a5f500a267742e77e4abbc445e07d55fa9749da38d63a48c0c0ac9365925687"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr_15_7"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr_15_7.gb"
+source_path = "apu/channel_4/channel_4_lfsr_15_7.gb"
+sha256 = "47ec99dfe9eb2503319376df05886c44fbe991be75b36189257da8fd57c9a599"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr_7_15"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr_7_15.gb"
+source_path = "apu/channel_4/channel_4_lfsr_7_15.gb"
+sha256 = "90c0d2b6b9eb3e8c4721cf7be0f84c89a3c7334ce3c676cdb9af20fcf2d8961f"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr_restart"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr_restart.gb"
+source_path = "apu/channel_4/channel_4_lfsr_restart.gb"
+sha256 = "7f99c40b5592b9a0366ca49fd94884ee39fc2e9c1a8e99091078b320868c8da9"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_lfsr_restart_fast"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_lfsr_restart_fast.gb"
+source_path = "apu/channel_4/channel_4_lfsr_restart_fast.gb"
+sha256 = "4daeb6e24ab4247ad7c5b98ba90845095a587c5967ab1365f28a9402d8bf3980"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/channel_4/channel_4_volume_div"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/channel_4/channel_4_volume_div.gb"
+source_path = "apu/channel_4/channel_4_volume_div.gb"
+sha256 = "a92bf6487521a10a99a48d95226348a709ae456876081ff3e88bd3a8498f1e04"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/div_trigger_volume_10"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/div_trigger_volume_10.gb"
+source_path = "apu/div_trigger_volume_10.gb"
+sha256 = "c72935bb8c620c4161837faf93f8015593c7d80907e2318c3c5c62ffab711a17"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/div_write_trigger"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/div_write_trigger.gb"
+source_path = "apu/div_write_trigger.gb"
+sha256 = "6c6dbc3ec9719ee2bc2d3ac69e6a520dcc149be77f5f209d46cfacec464f2378"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/div_write_trigger_10"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/div_write_trigger_10.gb"
+source_path = "apu/div_write_trigger_10.gb"
+sha256 = "abe63dd5c25390fb28e56f44bb3fd89bcc72657f9b26137863e0bd9e6ee609a4"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/div_write_trigger_volume"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/div_write_trigger_volume.gb"
+source_path = "apu/div_write_trigger_volume.gb"
+sha256 = "610ed20b814c21fba73d87eadf2d72a706fda82825e52cdd81116b1197ac343a"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/apu/div_write_trigger_volume_10"
+suite = "samesuite"
+path = "conformance/roms/samesuite/apu/div_write_trigger_volume_10.gb"
+source_path = "apu/div_write_trigger_volume_10.gb"
+sha256 = "67d583229492930d2a3a0cbb47f1db2ec1908b7f1936b2961e9083a83789fe98"
+model = "cgb"
+tier = "apu"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/dma/gbc_dma_cont"
+suite = "samesuite"
+path = "conformance/roms/samesuite/dma/gbc_dma_cont.gb"
+source_path = "dma/gbc_dma_cont.gb"
+sha256 = "cd20f67ff24d4cc90815bdd9b2c41bbeec5ec9a8abedb949f2fc704ff6d61512"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/dma/gdma_addr_mask"
+suite = "samesuite"
+path = "conformance/roms/samesuite/dma/gdma_addr_mask.gb"
+source_path = "dma/gdma_addr_mask.gb"
+sha256 = "d409c95ddf291c2d9debc0fc3f9bf0d49b24adbcef7f560aa2ae8f6e8299e5f3"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/dma/hdma_lcd_off"
+suite = "samesuite"
+path = "conformance/roms/samesuite/dma/hdma_lcd_off.gb"
+source_path = "dma/hdma_lcd_off.gb"
+sha256 = "637a3612dcb99bd5f2b0739fb31ad26ce390361e6878b193b894b40f882e44eb"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/dma/hdma_mode0"
+suite = "samesuite"
+path = "conformance/roms/samesuite/dma/hdma_mode0.gb"
+source_path = "dma/hdma_mode0.gb"
+sha256 = "53f8d643548cecfc8ba5bd03721e4609571fa6a5ac383c96a2342b058fb5f2a1"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/interrupt/ei_delay_halt"
+suite = "samesuite"
+path = "conformance/roms/samesuite/interrupt/ei_delay_halt.gb"
+source_path = "interrupt/ei_delay_halt.gb"
+sha256 = "5b805e3fc3ea31f986c882d9399013255382e43d5b5bbcc9379d5b2c632899dc"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+
+[[cases]]
+id = "samesuite/ppu/blocking_bgpi_increase"
+suite = "samesuite"
+path = "conformance/roms/samesuite/ppu/blocking_bgpi_increase.gb"
+source_path = "ppu/blocking_bgpi_increase.gb"
+sha256 = "ca7fec76227298fa5a0322343239d9dd8403037831423713adfffdb67b6c386c"
+model = "cgb"
+tier = "cgb"
+protocol = "oracle-framebuffer"
+checkpoint = 600
+

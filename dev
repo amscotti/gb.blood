@@ -1,0 +1,76 @@
+#!/bin/sh
+# Phase 0 driver: check, build, test, lint, format, oracle, conform.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+cd "$ROOT"
+
+usage() {
+    echo "usage: ./dev check|build|test|lint|format|oracle|conform [--engine oracle]" >&2
+    exit 1
+}
+
+blood_bin() {
+    "$ROOT/tools/install-blood.sh"
+}
+
+need_toolchain() {
+    if ! grep -q 'toolchain: "0.0.23"' "$ROOT/package.blood"; then
+        echo "package.blood must pin Blood 0.0.23" >&2
+        exit 1
+    fi
+    BLOOD=$(blood_bin)
+    export PATH="$(dirname "$BLOOD"):$PATH"
+    ver=$("$BLOOD" --version)
+    case "$ver" in
+        *0.0.23*) ;;
+        *)
+            echo "expected Blood 0.0.23, got: $ver" >&2
+            exit 1
+            ;;
+    esac
+}
+
+cmd=${1:-}
+if [ -z "$cmd" ]; then
+    usage
+fi
+shift || true
+
+case "$cmd" in
+    check)
+        need_toolchain
+        blood check
+        ;;
+    build)
+        need_toolchain
+        blood build
+        ;;
+    test)
+        need_toolchain
+        blood test
+        ;;
+    lint)
+        need_toolchain
+        blood lint
+        ;;
+    format)
+        need_toolchain
+        blood lint --fix
+        blood lint
+        ;;
+    oracle)
+        need_toolchain
+        "$ROOT/conformance/oracle/build.sh" >/dev/null
+        python3 "$ROOT/conformance/runner/conform.py" --acid2-only
+        ;;
+    conform)
+        need_toolchain
+        blood build
+        "$ROOT/conformance/oracle/build.sh" >/dev/null
+        python3 "$ROOT/conformance/runner/conform.py" "$@"
+        ;;
+    *)
+        usage
+        ;;
+esac

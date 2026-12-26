@@ -1,0 +1,56 @@
+namespace gb.cartridge
+
+/// Byte length of a cartridge image that includes the full header through 0x014F.
+pub fn header_len() -> u64 {
+    0x150
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TooShort { len: u64 },
+    BadTitle
+}
+
+@derive(Eq, Show)
+pub struct Header {
+    pub title: str,
+    pub cgb_flag: u8,
+    pub cartridge_type: u8,
+    pub rom_size: u8,
+    pub ram_size: u8
+}
+
+fn byte_at(rom: Vec<u8>, at: u64) -> u8 fails { Error } {
+    if at >= rom.len() {
+        fail .TooShort { len: rom.len() }
+    }
+    rom.byte(at)
+}
+
+fn title_from(rom: Vec<u8>) -> str fails { Error } {
+    let title = std.bytes.Bytes.new()
+    for i in 0..16 {
+        let b = byte_at(rom, 0x134 + i)?
+        if b == 0 {
+            break
+        }
+        title.push_byte(b)
+    }
+    title.to_str() catch {
+        std.Malformed { .. } => fail .BadTitle
+    }
+}
+
+/// Parse the cartridge header from an in-memory image.
+pub fn parse_header(rom: Vec<u8>) -> Header fails { Error } {
+    if rom.len() < header_len() {
+        fail .TooShort { len: rom.len() }
+    }
+    Header {
+        title: title_from(rom)?,
+        cgb_flag: byte_at(rom, 0x143)?,
+        cartridge_type: byte_at(rom, 0x147)?,
+        rom_size: byte_at(rom, 0x148)?,
+        ram_size: byte_at(rom, 0x149)?
+    }
+}
