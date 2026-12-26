@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 3 scoreboard writer."""
+"""Conformance runner and Phase 4 scoreboard writer."""
 
 from __future__ import annotations
 
@@ -54,6 +54,11 @@ def run_oracle(model: str, rom: Path, frames: int, out_rgb: Path, out_json: Path
 PHASE2_TIERS = frozenset({"cpu", "cartridge"})
 PHASE2_OPTIONAL = frozenset({"blargg/oam_bug", "blargg/interrupt_time"})
 PHASE3_TIERS = frozenset({"cpu", "cartridge", "dmg-ppu"})
+PHASE4_SAMESUITE = (
+    "samesuite/dma/",
+    "samesuite/interrupt/",
+    "samesuite/ppu/",
+)
 FIBONACCI = (3, 5, 8, 13, 21, 34)
 
 
@@ -86,6 +91,17 @@ def phase3_required(case: dict) -> bool:
     if case.get("tier") not in PHASE3_TIERS:
         return False
     return case.get("model") == "dmg"
+
+
+def phase4_required(case: dict) -> bool:
+    if phase3_required(case):
+        return True
+    case_id = case["id"]
+    if case_id in {"acid2/dmg-acid2-cgb", "acid2/cgb-acid2-cgb"}:
+        return True
+    if case_id.startswith("mooneye/misc/"):
+        return True
+    return case_id.startswith(PHASE4_SAMESUITE)
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -200,17 +216,14 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
             )
             detail = f"{diffs} differing pixels"
     elif protocol == "reference-image":
-        if case.get("model") != "dmg":
-            detail = "CGB mode is not implemented yet"
+        got = dump_fb.read_bytes()
+        ref = read_png_rgb(str(ROOT / case["reference"]))
+        diffs = differing_pixels(got, ref)
+        if diffs == 0:
+            status = "pass"
+            detail = "0 differing pixels out of 23040"
         else:
-            got = dump_fb.read_bytes()
-            ref = read_png_rgb(str(ROOT / case["reference"]))
-            diffs = differing_pixels(got, ref)
-            if diffs == 0:
-                status = "pass"
-                detail = "0 differing pixels out of 23040"
-            else:
-                detail = f"{diffs} differing pixels out of 23040"
+            detail = f"{diffs} differing pixels out of 23040"
     return {
         "id": case["id"],
         "suite": case["suite"],
@@ -221,14 +234,14 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase3_required(case),
+        "required": phase4_required(case),
         "detail": detail,
     }
 
 
-def gb_phase3(manifest: dict) -> dict:
+def gb_phase4(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase3-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase4-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -240,45 +253,58 @@ def gb_phase3(manifest: dict) -> dict:
     required_fail = [rec["id"] for rec in required if rec["status"] != "pass"]
     phase2 = [rec for rec in cases if phase2_required(rec)]
     phase2_pass = sum(1 for rec in phase2 if rec["status"] == "pass")
+    phase3 = [rec for rec in cases if phase3_required(rec)]
+    phase3_pass = sum(1 for rec in phase3 if rec["status"] == "pass")
     exceptions = [rec["id"] for rec in cases if rec["oracle_exception"]]
     scoreboard = {
-        "phase": 3,
+        "phase": 4,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
         "failing": len(cases) - passing,
         "phase2_required": len(phase2),
         "phase2_passing": phase2_pass,
-        "phase3_required": len(required),
-        "phase3_passing": required_pass,
-        "phase3_failing": required_fail,
+        "phase3_required": len(phase3),
+        "phase3_passing": phase3_pass,
+        "phase4_required": len(required),
+        "phase4_passing": required_pass,
+        "phase4_failing": required_fail,
         "oracle_exceptions": exceptions,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-3.json"
-    md_path = REPORTS / "phase-3.md"
+    json_path = REPORTS / "phase-4.json"
+    md_path = REPORTS / "phase-4.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     lines = [
-        "# Phase 3 scoreboard",
+        "# Phase 4 scoreboard",
         "",
-        "Phase 3 implements the DMG pixel-processing unit: background, window and",
-        "its internal line counter, 8x8 and 8x16 sprites, the 10-sprite line limit,",
-        "sprite priority, background-to-sprite priority, scrolling, DMG palettes,",
-        "STAT modes, LYC coincidence, and LCD enable and disable timing.",
-        "DMG output uses shade values `0x00`, `0x55`, `0xAA`, and `0xFF`.",
-        "`dmg-acid2` in DMG mode passes only on a pixel-exact match with",
-        "`reference-dmg.png`. Mooneye cases pass on the Fibonacci register",
-        "signature. Earlier CPU and cartridge gates remain required.",
-        "`blargg/oam_bug` needs DMG OAM corruption and `blargg/interrupt_time` is",
-        "a CGB ROM, so both stay outside the gate. CGB, APU, SDL, and MCP cases",
+        "Phase 4 implements CGB hardware: double-speed mode, VRAM and WRAM",
+        "banking, GDMA and HDMA, CGB palettes and tile attributes, CGB priority,",
+        "and DMG compatibility palettes. CGB output expands each 5-bit channel",
+        "with `(c << 3) | (c >> 2)` and applies no color-correction curve.",
+        "`cgb-acid2` passes only on a pixel-exact match with `reference.png`.",
+        "`dmg-acid2` on CGB passes only on a pixel-exact match with",
+        "`reference-cgb.png`. Mooneye CGB `misc` cases pass on the Fibonacci",
+        "register signature. SameSuite DMA, interrupt, and PPU cases pass only",
+        "when the framebuffer matches the oracle at the checkpoint. Earlier DMG",
+        "CPU, cartridge, and PPU gates remain required. APU, SDL, and MCP cases",
         "fail loudly because those phases are not implemented.",
+        "CGB mode targets revision E, matching the SameBoy oracle.",
+        "The Mooneye CGB-E `misc` gate is `unused_hwio-C`,",
+        "`boot_div-cgbABCDE`, `boot_hwio-C`, `boot_regs-cgb`, and",
+        "`vblank_stat_intr-C`. `boot_div-cgb0` is excluded because Mooneye",
+        "records it as pass only on CGB revision 0 and fail on CGB ABCDE,",
+        "matching the DMG revision 0 boot-test exclusion. One skip-boot DIV",
+        "cannot satisfy both CGB boot DIV tests. `boot_div-cgbABCDE` remains",
+        "required and is judged by the Fibonacci pass signature.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
         f"- Failing: {scoreboard['failing']}",
         f"- Phase 2 required: {scoreboard['phase2_passing']}/{scoreboard['phase2_required']}",
         f"- Phase 3 required: {scoreboard['phase3_passing']}/{scoreboard['phase3_required']}",
+        f"- Phase 4 required: {scoreboard['phase4_passing']}/{scoreboard['phase4_required']}",
         f"- Known oracle exceptions (reported separately): {', '.join(exceptions)}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
@@ -294,13 +320,17 @@ def gb_phase3(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 3 required passing: {required_pass}/{len(required)}; "
+        f"Phase 4 required passing: {required_pass}/{len(required)}; "
+        f"Phase 3 required passing: {phase3_pass}/{len(phase3)}; "
         f"Phase 2 required passing: {phase2_pass}/{len(phase2)}; "
         f"all passing: {passing}/{len(cases)}",
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 3 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 4 required cases failed: " + ", ".join(required_fail))
+    if phase3_pass != len(phase3):
+        failed = [rec["id"] for rec in phase3 if rec["status"] != "pass"]
+        raise SystemExit("Phase 3 required cases failed: " + ", ".join(failed))
     if phase2_pass != len(phase2):
         failed = [rec["id"] for rec in phase2 if rec["status"] != "pass"]
         raise SystemExit("Phase 2 required cases failed: " + ", ".join(failed))
@@ -332,7 +362,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase3(manifest)
+    gb_phase4(manifest)
     return 0
 
 

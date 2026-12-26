@@ -1,12 +1,71 @@
 namespace gb.machine
 
 const WRAM_LEN: u64 = 0x2000
+const CGB_WRAM_LEN: u64 = 0x8000
 const VRAM_LEN: u64 = 0x2000
+const CGB_VRAM_LEN: u64 = 0x4000
 const OAM_LEN: u64 = 0xa0
 const HRAM_LEN: u64 = 0x7f
 const FB_LEN: u64 = 160 * 144 * 3
 const LINE_DOTS: u64 = 456
 const FRAME_LINES: u64 = 154
+const PAL_LEN: u64 = 0x40
+
+const CGB_TITLE_CHECKSUMS: [u8; 94] = [
+    0x00, 0x88, 0x16, 0x36, 0xd1, 0xdb, 0xf2, 0x3c, 0x8c, 0x92, 0x3d, 0x5c, 0x58, 0xc9, 0x3e, 0x70,
+    0x1d, 0x59, 0x69, 0x19, 0x35, 0xa8, 0x14, 0xaa, 0x75, 0x95, 0x99, 0x34, 0x6f, 0x15, 0xff, 0x97,
+    0x4b, 0x90, 0x17, 0x10, 0x39, 0xf7, 0xf6, 0xa2, 0x49, 0x4e, 0x43, 0x68, 0xe0, 0x8b, 0xf0, 0xce,
+    0x0c, 0x29, 0xe8, 0xb7, 0x86, 0x9a, 0x52, 0x01, 0x9d, 0x71, 0x9c, 0xbd, 0x5d, 0x6d, 0x67, 0x3f,
+    0x6b, 0xb3, 0x46, 0x28, 0xa5, 0xc6, 0xd3, 0x27, 0x61, 0x18, 0x66, 0x6a, 0xbf, 0x0d, 0xf4, 0xb3,
+    0x46, 0x28, 0xa5, 0xc6, 0xd3, 0x27, 0x61, 0x18, 0x66, 0x6a, 0xbf, 0x0d, 0xf4, 0xb3
+]
+
+const CGB_PALETTE_INDEX: [u8; 94] = [
+    0x00, 0x04, 0x05, 0x23, 0x22, 0x03, 0x1f, 0x0f, 0x0a, 0x05, 0x13, 0x24, 0x87, 0x25, 0x1e, 0x2c,
+    0x15, 0x20, 0x1f, 0x14, 0x05, 0x21, 0x0d, 0x0e, 0x05, 0x1d, 0x05, 0x12, 0x09, 0x03, 0x02, 0x1a,
+    0x19, 0x19, 0x29, 0x2a, 0x1a, 0x2d, 0x2a, 0x2d, 0x24, 0x26, 0x9a, 0x2a, 0x1e, 0x29, 0x22, 0x22,
+    0x05, 0x2a, 0x06, 0x05, 0x21, 0x19, 0x2a, 0x2a, 0x28, 0x02, 0x10, 0x19, 0x2a, 0x2a, 0x05, 0x00,
+    0x27, 0x24, 0x16, 0x19, 0x06, 0x20, 0x0c, 0x24, 0x0b, 0x27, 0x12, 0x27, 0x18, 0x1f, 0x32, 0x11,
+    0x2e, 0x06, 0x1b, 0x00, 0x2f, 0x29, 0x29, 0x00, 0x00, 0x13, 0x22, 0x17, 0x12, 0x1d
+]
+
+const CGB_DUP_LETTERS: [u8; 29] = [
+    0x42, 0x45, 0x46, 0x41, 0x41, 0x52, 0x42, 0x45, 0x4b, 0x45, 0x4b, 0x20, 0x52, 0x2d, 0x55, 0x52,
+    0x41, 0x52, 0x20, 0x49, 0x4e, 0x41, 0x49, 0x4c, 0x49, 0x43, 0x45, 0x20, 0x52
+]
+
+const CGB_PALETTE_COMBOS: [u8; 165] = [
+    0x20, 0x20, 0xe8, 0x90, 0x90, 0x90, 0xa0, 0xa0, 0xa0, 0xc0, 0xc0, 0xc0, 0x48, 0x48, 0x48, 0x00,
+    0x00, 0x00, 0xd8, 0xd8, 0xd8, 0x28, 0x28, 0x28, 0x60, 0x60, 0x60, 0xd0, 0xd0, 0xd0, 0x80, 0x40,
+    0x40, 0x20, 0xe0, 0xe0, 0x20, 0x10, 0x10, 0x18, 0x20, 0x20, 0x20, 0xe8, 0xe8, 0xe0, 0x20, 0xe0,
+    0x10, 0x88, 0x10, 0x80, 0x80, 0x40, 0x20, 0x20, 0x38, 0x20, 0x20, 0x90, 0x20, 0x20, 0xa0, 0x98,
+    0x98, 0x48, 0x1e, 0x1e, 0x58, 0x88, 0x88, 0x10, 0x20, 0x20, 0x10, 0x20, 0x20, 0x18, 0xe0, 0xe0,
+    0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x08, 0x90, 0xb0, 0x90, 0xa0, 0xb0, 0xa0, 0xc0, 0xb0, 0xc0,
+    0x80, 0xb0, 0x40, 0x88, 0x20, 0x68, 0xde, 0x00, 0x70, 0xde, 0x20, 0x78, 0x98, 0xb6, 0x48, 0x80,
+    0xe0, 0x50, 0x20, 0xb8, 0xe0, 0x88, 0xb0, 0x10, 0x20, 0x00, 0x10, 0x20, 0xe0, 0x18, 0xe0, 0x18,
+    0x00, 0x18, 0xe0, 0x20, 0xa8, 0xe0, 0x20, 0x18, 0xe0, 0x00, 0xc8, 0x18, 0xe0, 0x00, 0xe0, 0x40,
+    0x20, 0x18, 0xe0, 0xe0, 0x18, 0x30, 0x20, 0xe0, 0xe8, 0xf0, 0xf0, 0xf0, 0xf8, 0xf8, 0xf8, 0xe0,
+    0x20, 0x08, 0x00, 0x00, 0x10
+]
+
+const CGB_COMPAT_PALETTES: [u8; 256] = [
+    0xff, 0x7f, 0xbf, 0x32, 0xd0, 0x00, 0x00, 0x00, 0x9f, 0x63, 0x79, 0x42, 0xb0, 0x15, 0xcb, 0x04,
+    0xff, 0x7f, 0x31, 0x6e, 0x4a, 0x45, 0x00, 0x00, 0xff, 0x7f, 0xef, 0x1b, 0x00, 0x02, 0x00, 0x00,
+    0xff, 0x7f, 0x1f, 0x42, 0xf2, 0x1c, 0x00, 0x00, 0xff, 0x7f, 0x94, 0x52, 0x4a, 0x29, 0x00, 0x00,
+    0xff, 0x7f, 0xff, 0x03, 0x2f, 0x01, 0x00, 0x00, 0xff, 0x7f, 0xef, 0x03, 0xd6, 0x01, 0x00, 0x00,
+    0xff, 0x7f, 0xb5, 0x42, 0xc8, 0x3d, 0x00, 0x00, 0x74, 0x7e, 0xff, 0x03, 0x80, 0x01, 0x00, 0x00,
+    0xff, 0x67, 0xac, 0x77, 0x13, 0x1a, 0x6b, 0x2d, 0xd6, 0x7e, 0xff, 0x4b, 0x75, 0x21, 0x00, 0x00,
+    0xff, 0x53, 0x5f, 0x4a, 0x52, 0x7e, 0x00, 0x00, 0xff, 0x4f, 0xd2, 0x7e, 0x4c, 0x3a, 0xe0, 0x1c,
+    0xed, 0x03, 0xff, 0x7f, 0x5f, 0x25, 0x00, 0x00, 0x6a, 0x03, 0x1f, 0x02, 0xff, 0x03, 0xff, 0x7f,
+    0xff, 0x7f, 0xdf, 0x01, 0x12, 0x01, 0x00, 0x00, 0x1f, 0x23, 0x5f, 0x03, 0xf2, 0x00, 0x09, 0x00,
+    0xff, 0x7f, 0xea, 0x03, 0x1f, 0x01, 0x00, 0x00, 0x9f, 0x29, 0x1a, 0x00, 0x0c, 0x00, 0x00, 0x00,
+    0xff, 0x7f, 0x7f, 0x02, 0x1f, 0x00, 0x00, 0x00, 0xff, 0x7f, 0xe0, 0x03, 0x06, 0x02, 0x20, 0x01,
+    0xff, 0x7f, 0xeb, 0x7e, 0x1f, 0x00, 0x00, 0x7c, 0xff, 0x7f, 0xff, 0x3f, 0x00, 0x7e, 0x1f, 0x00,
+    0xff, 0x7f, 0xff, 0x03, 0x1f, 0x00, 0x00, 0x00, 0xff, 0x03, 0x1f, 0x00, 0x0c, 0x00, 0x00, 0x00,
+    0xff, 0x7f, 0x3f, 0x03, 0x93, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x7f, 0x03, 0xff, 0x7f,
+    0xff, 0x7f, 0x8c, 0x7e, 0x00, 0x7c, 0x00, 0x00, 0xff, 0x7f, 0xef, 0x1b, 0x80, 0x61, 0x00, 0x00,
+    0xff, 0x7f, 0xea, 0x7f, 0x5f, 0x7d, 0x00, 0x00, 0x78, 0x47, 0x90, 0x32, 0x87, 0x1d, 0x61, 0x08
+]
 
 @derive(Copy, Eq, Show)
 pub enum Error {
@@ -34,6 +93,10 @@ pub struct Machine {
     halt_bug: bool,
     just_halted: bool,
     pub stopped: bool,
+    pub hw_cgb: bool,
+    pub cgb_mode: bool,
+    pub double_speed: bool,
+    ppu_half: bool,
     wram: Vec<u8>,
     vram: Vec<u8>,
     oam: Vec<u8>,
@@ -78,7 +141,21 @@ pub struct Machine {
     pub cycles: u64,
     fb: Vec<u8>,
     pub serial: Vec<u8>,
-    joyp_select: u8
+    joyp_select: u8,
+    vbk: u8,
+    svbk: u8,
+    key1: u8,
+    opri: u8,
+    bcps: u8,
+    ocps: u8,
+    hdma_src: u16,
+    hdma_dest: u16,
+    hdma_left: u8,
+    hdma_active: bool,
+    hdma_hblank: bool,
+    hdma_line: u8,
+    bgpd: Vec<u8>,
+    obpd: Vec<u8>
 }
 
 priv fn filled(n: u64, v: u8) -> Vec<u8> {
@@ -131,21 +208,116 @@ priv fn io_init() -> Vec<u8> {
     io
 }
 
+priv fn cart_byte(cart: gb.cartridge.Cartridge, addr: u16) -> u8 {
+    cart.read(addr)
+}
+
+priv fn title_checksum(cart: gb.cartridge.Cartridge) -> u8 {
+    let sum: u8 = 0
+    for i in 0..16 {
+        sum = sum.wrapping_add(cart_byte(cart, 0x0134 + i.to_u16()))
+    }
+    sum
+}
+
+priv fn licensee_is_nintendo(cart: gb.cartridge.Cartridge) -> bool {
+    let old = cart_byte(cart, 0x014b)
+    if old == 0x33 {
+        cart_byte(cart, 0x0144) == 0x30 && cart_byte(cart, 0x0145) == 0x31
+    } else {
+        old == 0x01
+    }
+}
+
+priv fn compat_palette_id(cart: gb.cartridge.Cartridge) -> u8 {
+    if !licensee_is_nintendo(cart) {
+        return 0
+    }
+    let sum = title_checksum(cart)
+    let found: u8 = 0xff
+    for i in 0..94 {
+        if CGB_TITLE_CHECKSUMS[i] == sum {
+            found = i.to_u8()
+            break
+        }
+    }
+    if found == 0xff {
+        return 0
+    }
+    if found <= 64 {
+        return found
+    }
+    let letter = cart_byte(cart, 0x0137)
+    let row: u8 = 0xff
+    for i in 0..29 {
+        if CGB_DUP_LETTERS[i] == letter {
+            row = (i / 14).to_u8()
+            break
+        }
+    }
+    if row == 0xff {
+        0
+    } else {
+        found.wrapping_add(row.wrapping_mul(14))
+    }
+}
+
+priv fn write_compat_palette(mut dest: Vec<u8>, offset: u8, slot: u64) {
+    let base = offset.to_u64()
+    for i in 0..8 {
+        dest.items.set(slot * 8 + i, CGB_COMPAT_PALETTES[base + i])
+    }
+}
+
+priv fn init_cgb_palettes(mut m: Machine) {
+    for i in 0..PAL_LEN {
+        m.bgpd.items.set(i, 0xff)
+        m.obpd.items.set(i, 0xff)
+    }
+    if m.cgb_mode {
+        return
+    }
+    let id = compat_palette_id(m.cart)
+    let combo = (CGB_PALETTE_INDEX[id.to_u64()] & 0x7f).to_u64()
+    let obj0 = CGB_PALETTE_COMBOS[combo * 3]
+    let obj1 = CGB_PALETTE_COMBOS[combo * 3 + 1]
+    let bg = CGB_PALETTE_COMBOS[combo * 3 + 2]
+    write_compat_palette(mut m.obpd, obj0, 0)
+    write_compat_palette(mut m.obpd, obj1, 1)
+    write_compat_palette(mut m.bgpd, bg, 0)
+}
+
+priv fn cgb_boot_b(cart: gb.cartridge.Cartridge) -> u8 {
+    if licensee_is_nintendo(cart) {
+        title_checksum(cart)
+    } else {
+        0
+    }
+}
+
 /// Boot a DMG machine in the documented post-boot state.
 pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
-    if cart.header.cgb_flag == 0xc0 {
+    boot_model(move cart, false)?
+}
+
+/// Boot a DMG or CGB machine in the documented post-boot state.
+pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails { Error } {
+    if !cgb && cart.header.cgb_flag == 0xc0 {
         fail .CgbNotImplemented
     }
-    Machine {
+    let native = cgb && (cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0)
+    let b_reg = if cgb && !native { cgb_boot_b(cart) } else if cgb { 0 } else { 0 }
+    let hl_logo = cgb && !native && (b_reg == 0x43 || b_reg == 0x58)
+    let m = Machine {
         cart,
-        a: 0x01,
-        f: 0xb0,
-        b: 0x00,
-        c: 0x13,
-        d: 0x00,
-        e: 0xd8,
-        h: 0x01,
-        l: 0x4d,
+        a: if cgb { 0x11 } else { 0x01 },
+        f: if cgb { 0x80 } else { 0xb0 },
+        b: if cgb { b_reg } else { 0x00 },
+        c: if cgb { 0x00 } else { 0x13 },
+        d: if native { 0xff } else { 0x00 },
+        e: if native { 0x56 } else if cgb { 0x08 } else { 0xd8 },
+        h: if native { 0x00 } else if hl_logo { 0x99 } else if cgb { 0x00 } else { 0x01 },
+        l: if native { 0x0d } else if hl_logo { 0x1a } else if cgb { 0x7c } else { 0x4d },
         sp: 0xfffe,
         pc: 0x0100,
         ime: false,
@@ -154,14 +326,18 @@ pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
         halt_bug: false,
         just_halted: false,
         stopped: false,
-        wram: filled(WRAM_LEN, 0),
-        vram: filled(VRAM_LEN, 0),
+        hw_cgb: cgb,
+        cgb_mode: native,
+        double_speed: false,
+        ppu_half: false,
+        wram: filled(if cgb { CGB_WRAM_LEN } else { WRAM_LEN }, 0),
+        vram: filled(if cgb { CGB_VRAM_LEN } else { VRAM_LEN }, 0),
         oam: filled(OAM_LEN, 0),
         hram: filled(HRAM_LEN, 0),
         io: io_init(),
         wave: filled(16, 0),
         ie: 0,
-        div: 0xabcc,
+        div: if cgb { 0x2678 } else { 0xabcc },
         tima: 0,
         tma: 0,
         tac: 0,
@@ -184,8 +360,8 @@ pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
         wy: 0,
         wx: 0,
         bgp: 0xfc,
-        obp0: 0xff,
-        obp1: 0xff,
+        obp0: if cgb { 0x00 } else { 0xff },
+        obp1: if cgb { 0x00 } else { 0xff },
         window_line: 0,
         wy_armed: false,
         lyc_eq: true,
@@ -198,8 +374,43 @@ pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
         cycles: 0,
         fb: filled(FB_LEN, 0xff),
         serial: [],
-        joyp_select: 0x00
+        joyp_select: if cgb { 0x30 } else { 0x00 },
+        vbk: 0,
+        svbk: 1,
+        key1: 0,
+        opri: if cgb && !native { 1 } else { 0 },
+        bcps: 0x88,
+        ocps: 0x90,
+        hdma_src: 0xfff0,
+        hdma_dest: 0x9ff0,
+        hdma_left: 0,
+        hdma_active: false,
+        hdma_hblank: false,
+        hdma_line: 0xff,
+        bgpd: filled(PAL_LEN, 0xff),
+        obpd: filled(PAL_LEN, 0xff)
     }
+    if cgb {
+        m.io.items.set(0x00, 0xff)
+        m.io.items.set(0x46, 0x00)
+        m.io.items.set(0x4c, if native { 0xc0 } else { 0x04 })
+        m.io.items.set(0x4d, 0x7e)
+        m.io.items.set(0x4f, 0xfe)
+        m.io.items.set(0x55, 0xff)
+        m.io.items.set(0x56, 0x2e)
+        m.io.items.set(0x68, 0xc8)
+        m.io.items.set(0x6a, 0xd0)
+        m.io.items.set(0x6c, m.opri)
+        m.io.items.set(0x70, 0xf9)
+        m.io.items.set(0x72, 0x00)
+        m.io.items.set(0x73, 0x00)
+        m.io.items.set(0x75, 0x00)
+        for i in 0..16 {
+            m.wave.items.set(i, if (i & 1) == 0 { 0x00 } else { 0xff })
+        }
+        init_cgb_palettes(mut m)
+    }
+    m
 }
 
 pub fn framebuffer(m: Machine) -> Vec<u8> {
@@ -383,7 +594,11 @@ priv fn stat_irq_line(m: Machine) -> bool {
     if (m.stat & 0x08) != 0 && mode == 0 {
         irq = true
     }
-    if m.ly == 144 && m.ppu_dot < 4 && (m.stat & 0x20) != 0 {
+    if m.hw_cgb {
+        if m.ly == 143 && m.ppu_dot + 4 >= line_dots(m) && (m.stat & 0x20) != 0 {
+            irq = true
+        }
+    } else if m.ly == 144 && m.ppu_dot < 4 && (m.stat & 0x20) != 0 {
         irq = true
     }
     irq
@@ -411,7 +626,39 @@ priv fn shade(pal: u8, color: u8) -> u8 {
     }
 }
 
+priv fn wram_index(m: Machine, addr: u16) -> u64 {
+    let a = addr.to_u64()
+    if !m.hw_cgb {
+        if a >= 0xe000 { a - 0xe000 } else { a - 0xc000 }
+    } else {
+        let off = if a >= 0xe000 { a - 0xe000 } else { a - 0xc000 }
+        if off < 0x1000 {
+            off
+        } else {
+            m.svbk.to_u64() * 0x1000 + (off - 0x1000)
+        }
+    }
+}
+
+priv fn vram_index(m: Machine, addr: u16) -> u64 {
+    let off = addr.to_u64() - 0x8000
+    if m.hw_cgb && m.vbk != 0 {
+        off + 0x2000
+    } else {
+        off
+    }
+}
+
+priv fn vram_at(m: Machine, offset: u64, bank: u8) -> u8 {
+    let at = if m.hw_cgb && bank != 0 { offset + 0x2000 } else { offset }
+    if at >= m.vram.len() { 0 } else { m.vram[at] }
+}
+
 priv fn tile_pixel(m: Machine, tile_id: u8, y: u8, x: u8, signed_id: bool) -> u8 {
+    tile_pixel_bank(m, tile_id, y, x, signed_id, 0)
+}
+
+priv fn tile_pixel_bank(m: Machine, tile_id: u8, y: u8, x: u8, signed_id: bool, bank: u8) -> u8 {
     let base = if signed_id {
         let sid = tile_id.to_i8().to_i16()
         (0x1000 + sid * 16).to_u64()
@@ -419,15 +666,30 @@ priv fn tile_pixel(m: Machine, tile_id: u8, y: u8, x: u8, signed_id: bool) -> u8
         tile_id.to_u64() * 16
     }
     let row = base + y.to_u64() * 2
-    if row + 1 >= m.vram.len() {
-        return 0
-    }
-    let lo = m.vram[row]
-    let hi = m.vram[row + 1]
+    let lo = vram_at(m, row, bank)
+    let hi = vram_at(m, row + 1, bank)
     let bit = 7 - x
     let c0 = (lo >> bit) & 1
     let c1 = (hi >> bit) & 1
     c0 | (c1 << 1)
+}
+
+priv fn expand5(c: u8) -> u8 {
+    (c << 3) | (c >> 2)
+}
+
+priv fn pal_rgb(pal: Vec<u8>, pal_id: u8, color: u8) -> (u8, u8, u8) {
+    let at = pal_id.to_u64() * 8 + color.to_u64() * 2
+    let lo = pal[at]
+    let hi = pal[at + 1]
+    let r = lo & 0x1f
+    let g = ((lo >> 5) | ((hi & 0x03) << 3)) & 0x1f
+    let b = (hi >> 2) & 0x1f
+    (expand5(r), expand5(g), expand5(b))
+}
+
+priv fn dmg_pal_index(pal: u8, color: u8) -> u8 {
+    (pal >> (color * 2)) & 0x03
 }
 
 priv fn sprite_on_line(m: Machine, index: u8, ly: u8) -> bool {
@@ -552,6 +814,32 @@ priv fn arm_window(mut m: Machine) {
     }
 }
 
+priv fn bg_attr_at(m: Machine, map_at: u64) -> u8 {
+    if m.hw_cgb {
+        vram_at(m, map_at, 1)
+    } else {
+        0
+    }
+}
+
+priv fn fetch_bg_pixel(m: Machine, map_base: u64, px: u8, py: u8, signed_id: bool) -> (u8, u8) {
+    let tile_x = (px / 8).to_u64()
+    let tile_y = (py / 8).to_u64()
+    let map_at = map_base + tile_y * 32 + tile_x
+    let tile_id = vram_at(m, map_at, 0)
+    let attr = bg_attr_at(m, map_at)
+    let tx = px % 8
+    let ty = py % 8
+    if (attr & 0x20) != 0 {
+        tx = 7 - tx
+    }
+    if (attr & 0x40) != 0 {
+        ty = 7 - ty
+    }
+    let bank = if (attr & 0x08) != 0 { 1 } else { 0 }
+    (tile_pixel_bank(m, tile_id, ty, tx, signed_id, bank), attr)
+}
+
 priv fn render_line(mut m: Machine) {
     if m.ly >= 144 {
         return
@@ -560,32 +848,33 @@ priv fn render_line(mut m: Machine) {
     let signed_id = (m.lcdc & 0x10) == 0
     let map_base: u64 = if (m.lcdc & 0x08) != 0 { 0x1c00 } else { 0x1800 }
     let win_map: u64 = if (m.lcdc & 0x40) != 0 { 0x1c00 } else { 0x1800 }
-    let bg_on = (m.lcdc & 0x01) != 0
+    let bg_on = if m.cgb_mode { true } else { (m.lcdc & 0x01) != 0 }
+    let bg_enable = (m.lcdc & 0x01) != 0
     let win_on = window_draws_line(m)
     let obj_on = (m.lcdc & 0x02) != 0
     let obj_h = obj_height(m)
     let drew_window = false
+    let index_priority = m.cgb_mode && m.opri == 0
     for x in 0..160 {
         let color: u8 = 0
+        let attr: u8 = 0
         if bg_on {
             let px = m.scx.wrapping_add(x.to_u8())
             let py = m.scy.wrapping_add(ly)
-            let tile_x = (px / 8).to_u64()
-            let tile_y = (py / 8).to_u64()
-            let map_at = map_base + tile_y * 32 + tile_x
-            let tile_id = if map_at < m.vram.len() { m.vram[map_at] } else { 0 }
-            color = tile_pixel(m, tile_id, py % 8, px % 8, signed_id)
+            let fetched = fetch_bg_pixel(m, map_base, px, py, signed_id)
+            color = fetched.0
+            attr = fetched.1
         }
         if win_on && window_at_x(m, x.to_u8()) {
             drew_window = true
             let wx0 = x.to_u8().wrapping_add(7).wrapping_sub(m.wx)
-            let tile_x = (wx0 / 8).to_u64()
-            let tile_y = (m.window_line / 8).to_u64()
-            let map_at = win_map + tile_y * 32 + tile_x
-            let tile_id = if map_at < m.vram.len() { m.vram[map_at] } else { 0 }
-            color = tile_pixel(m, tile_id, m.window_line % 8, wx0 % 8, signed_id)
+            let fetched = fetch_bg_pixel(m, win_map, wx0, m.window_line, signed_id)
+            color = fetched.0
+            attr = fetched.1
         }
         let pal = m.bgp
+        let obj_pal_id: u8 = 0
+        let used_obj = false
         if obj_on {
             let best_x: u8 = 0xff
             let best_i: u8 = 0xff
@@ -593,6 +882,7 @@ priv fn render_line(mut m: Machine) {
             let obj_color: u8 = 0
             let obj_pal = m.obp0
             let behind = false
+            let obj_flags: u8 = 0
             for n in 0..m.line_obj_n.to_u64() {
                 let i = m.line_obj[n]
                 let at = i.to_u64() * 4
@@ -616,29 +906,60 @@ priv fn render_line(mut m: Machine) {
                     px = 7 - px
                 }
                 let tid = if obj_h == 16 { tile & 0xfe } else { tile }
-                let c = tile_pixel(m, tid, py, px, false)
+                let bank = if m.cgb_mode && (flags & 0x08) != 0 { 1 } else { 0 }
+                let c = tile_pixel_bank(m, tid, py, px, false, bank)
                 if c == 0 {
                     continue
                 }
-                if !found || ox < best_x || (ox == best_x && i < best_i) {
+                let wins = if !found {
+                    true
+                } else if index_priority {
+                    i < best_i
+                } else {
+                    ox < best_x || (ox == best_x && i < best_i)
+                }
+                if wins {
                     found = true
                     best_x = ox
                     best_i = i
                     obj_color = c
                     obj_pal = if (flags & 0x10) != 0 { m.obp1 } else { m.obp0 }
+                    obj_pal_id = if m.cgb_mode { flags & 0x07 } else if (flags & 0x10) != 0 { 1 } else { 0 }
                     behind = (flags & 0x80) != 0
+                    obj_flags = flags
                 }
             }
-            if found && !(behind && bg_on && color != 0) {
+            let bg_blocks = if m.cgb_mode {
+                bg_enable && color != 0 && (behind || (attr & 0x80) != 0)
+            } else {
+                behind && bg_on && color != 0
+            }
+            if found && !bg_blocks {
                 color = obj_color
                 pal = obj_pal
+                used_obj = true
             }
+            let _ = obj_flags
         }
-        let shade_v = shade(pal, color)
         let pix = (ly.to_u64() * 160 + x) * 3
-        m.fb.items.set(pix, shade_v)
-        m.fb.items.set(pix + 1, shade_v)
-        m.fb.items.set(pix + 2, shade_v)
+        if m.hw_cgb {
+            let rgb = if used_obj {
+                let mapped = if m.cgb_mode { color } else { dmg_pal_index(pal, color) }
+                pal_rgb(m.obpd, obj_pal_id, mapped)
+            } else {
+                let mapped = if m.cgb_mode { color } else { dmg_pal_index(m.bgp, color) }
+                let pal_id = if m.cgb_mode { attr & 0x07 } else { 0 }
+                pal_rgb(m.bgpd, pal_id, mapped)
+            }
+            m.fb.items.set(pix, rgb.0)
+            m.fb.items.set(pix + 1, rgb.1)
+            m.fb.items.set(pix + 2, rgb.2)
+        } else {
+            let shade_v = shade(pal, color)
+            m.fb.items.set(pix, shade_v)
+            m.fb.items.set(pix + 1, shade_v)
+            m.fb.items.set(pix + 2, shade_v)
+        }
     }
     if drew_window {
         m.window_line = m.window_line.wrapping_add(1)
@@ -796,11 +1117,80 @@ priv fn dma_read(m: Machine, addr: u16) -> u8 {
     if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
         m.cart.read(mapped)
     } else if a < 0xa000 {
-        m.vram[a - 0x8000]
+        m.vram[vram_index(m, mapped)]
     } else if a < 0xe000 {
-        m.wram[a - 0xc000]
+        m.wram[wram_index(m, mapped)]
     } else {
         0xff
+    }
+}
+
+priv fn hdma_src_read(m: Machine, addr: u16) -> u8 {
+    let a = addr.to_u64()
+    if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
+        m.cart.read(addr)
+    } else if a < 0xe000 {
+        m.wram[wram_index(m, addr)]
+    } else if a >= 0xf000 && a < 0xff80 {
+        0xff
+    } else if a >= 0xff80 && a < 0xffff {
+        m.hram[a - 0xff80]
+    } else {
+        0xff
+    }
+}
+
+priv fn hdma_copy_byte(mut m: Machine) {
+    let value = hdma_src_read(m, m.hdma_src)
+    let dest: u16 = 0x8000 | (m.hdma_dest & 0x1fff)
+    let at = vram_index_bank(m, dest)
+    if at < m.vram.len() {
+        m.vram.items.set(at, value)
+    }
+    m.hdma_src = m.hdma_src.wrapping_add(1)
+    m.hdma_dest = 0x8000 | ((m.hdma_dest.wrapping_add(1)) & 0x1fff)
+}
+
+priv fn vram_index_bank(m: Machine, addr: u16) -> u64 {
+    vram_index(m, addr)
+}
+
+priv fn hdma_copy_block(mut m: Machine) {
+    if m.hdma_left == 0 {
+        m.hdma_active = false
+        m.hdma_hblank = false
+        return
+    }
+    for _ in 0..16 {
+        hdma_copy_byte(mut m)
+    }
+    m.hdma_left -= 1
+    if m.hdma_left == 0 {
+        m.hdma_active = false
+        m.hdma_hblank = false
+    } else if m.hdma_hblank {
+        m.hdma_active = false
+    }
+}
+
+priv fn hdma_gdma(mut m: Machine) {
+    m.hdma_active = true
+    m.hdma_hblank = false
+    while m.hdma_left > 0 {
+        hdma_copy_block(mut m)
+    }
+    m.hdma_active = false
+    m.hdma_hblank = false
+}
+
+priv fn maybe_hdma_hblank(mut m: Machine) {
+    if !m.hdma_hblank || m.ly >= 144 {
+        return
+    }
+    if ppu_mode(m) == 0 && m.ppu_dot >= m.mode3_end && m.hdma_line != m.ly {
+        m.hdma_line = m.ly
+        m.hdma_active = true
+        hdma_copy_block(mut m)
     }
 }
 
@@ -808,12 +1198,40 @@ priv fn dma_read(m: Machine, addr: u16) -> u8 {
 pub fn tick(mut m: Machine) {
     m.cycles += 1
     div_tick(mut m)
-    ppu_tick(mut m)
+    if m.double_speed {
+        if m.ppu_half {
+            ppu_tick(mut m)
+            maybe_hdma_hblank(mut m)
+            m.ppu_half = false
+        } else {
+            m.ppu_half = true
+        }
+    } else {
+        ppu_tick(mut m)
+        maybe_hdma_hblank(mut m)
+    }
     if (m.cycles % 4) == 0 {
         dma_tick(mut m)
     }
-    if (m.cycles % 70224) == 0 {
+    if !m.double_speed {
+        if (m.cycles % 70224) == 0 {
+            m.frames += 1
+        }
+    } else if (m.cycles % 140448) == 0 {
         m.frames += 1
+    }
+}
+
+pub fn try_speed_switch(mut m: Machine) -> bool {
+    if m.hw_cgb && m.cgb_mode && (m.key1 & 0x01) != 0 {
+        m.double_speed = !m.double_speed
+        m.key1 = 0
+        m.div = 0
+        m.ppu_half = false
+        m.stopped = false
+        true
+    } else {
+        false
     }
 }
 
@@ -908,12 +1326,12 @@ pub fn read(mut m: Machine, addr: u16) -> u8 {
         if vram_blocked(m) {
             0xff
         } else {
-            m.vram[a - 0x8000]
+            m.vram[vram_index(m, addr)]
         }
     } else if a < 0xe000 {
-        m.wram[a - 0xc000]
+        m.wram[wram_index(m, addr)]
     } else if a < 0xfe00 {
-        m.wram[a - 0xe000]
+        m.wram[wram_index(m, addr)]
     } else if a < 0xfea0 {
         if dma_oam_blocked(m) || oam_read_blocked(m) {
             0xff
@@ -993,8 +1411,53 @@ priv fn read_io(m: Machine, addr: u16) -> u8 {
         0x49 => m.obp1,
         0x4a => m.wy,
         0x4b => m.wx,
+        0x4c => if m.hw_cgb { 0xff } else { 0xff },
+        0x4d => if m.cgb_mode { (m.key1 & 0x01) | if m.double_speed { 0xfe } else { 0x7e } } else { 0xff },
+        0x4f => if m.hw_cgb { 0xfe | m.vbk } else { 0xff },
+        0x51 => 0xff,
+        0x52 => 0xff,
+        0x53 => 0xff,
+        0x54 => 0xff,
+        0x55 => if m.cgb_mode {
+            let busy = if m.hdma_active || m.hdma_hblank { 0 } else { 0x80 }
+            busy | ((m.hdma_left.wrapping_sub(1)) & 0x7f)
+        } else {
+            0xff
+        },
+        0x56 => if m.cgb_mode { 0x2e } else { 0xff },
+        0x68 => if m.hw_cgb { m.bcps | 0x40 } else { 0xff },
+        0x69 => palette_data_read(m, true),
+        0x6a => if m.hw_cgb { m.ocps | 0x40 } else { 0xff },
+        0x6b => palette_data_read(m, false),
+        0x6c => if m.cgb_mode { 0xfe | m.opri } else { 0xff },
+        0x70 => if m.cgb_mode { 0xf8 | m.svbk } else { 0xff },
+        0x72 => if m.hw_cgb { m.io[0x72] } else { 0xff },
+        0x73 => if m.hw_cgb { m.io[0x73] } else { 0xff },
+        0x74 => 0xff,
+        0x75 => if m.hw_cgb { m.io[0x75] | 0x8f } else { 0xff },
+        0x76 => if m.hw_cgb { 0x00 } else { 0xff },
+        0x77 => if m.hw_cgb { 0x00 } else { 0xff },
         _ => 0xff
     }
+}
+
+priv fn palette_blocked(m: Machine) -> bool {
+    lcd_on(m) && m.ly < 144 && ppu_mode(m) == 3
+}
+
+priv fn palette_data_read(m: Machine, bg: bool) -> u8 {
+    if !m.hw_cgb {
+        return 0xff
+    }
+    if !m.cgb_mode {
+        return 0xff
+    }
+    if palette_blocked(m) {
+        return 0xff
+    }
+    let idx = if bg { m.bcps } else { m.ocps }
+    let pal = if bg { m.bgpd } else { m.obpd }
+    pal[(idx & 0x3f).to_u64()]
 }
 
 /// Write a CPU-visible address, applying DMA bus restrictions.
@@ -1009,12 +1472,12 @@ pub fn write(mut m: Machine, addr: u16, value: u8) {
         if vram_write_blocked(m) {
             ()
         } else {
-            m.vram.items.set(a - 0x8000, value)
+            m.vram.items.set(vram_index(m, addr), value)
         }
     } else if a < 0xe000 {
-        m.wram.items.set(a - 0xc000, value)
+        m.wram.items.set(wram_index(m, addr), value)
     } else if a < 0xfe00 {
-        m.wram.items.set(a - 0xe000, value)
+        m.wram.items.set(wram_index(m, addr), value)
     } else if a < 0xfea0 {
         if dma_oam_blocked(m) || oam_write_blocked(m) {
             ()
@@ -1192,7 +1655,127 @@ priv fn write_io(mut m: Machine, addr: u16, value: u8) {
             arm_window(mut m)
         },
         0x4b => m.wx = value,
+        0x4d => {
+            if m.cgb_mode {
+                m.key1 = value & 0x01
+            }
+        },
+        0x4f => {
+            if m.cgb_mode {
+                m.vbk = value & 0x01
+            }
+        },
+        0x51 => {
+            if m.cgb_mode {
+                m.hdma_src = (m.hdma_src & 0x00f0) | (value.to_u16() << 8)
+                if m.hdma_src >= 0xe000 {
+                    m.hdma_src = m.hdma_src | 0xf000
+                }
+            }
+        },
+        0x52 => {
+            if m.cgb_mode {
+                m.hdma_src = (m.hdma_src & 0xff00) | (value & 0xf0).to_u16()
+            }
+        },
+        0x53 => {
+            if m.cgb_mode {
+                m.hdma_dest = 0x8000 | ((value & 0x1f).to_u16() << 8) | (m.hdma_dest & 0x00f0)
+            }
+        },
+        0x54 => {
+            if m.cgb_mode {
+                m.hdma_dest = 0x8000 | (m.hdma_dest & 0x1f00) | (value & 0xf0).to_u16()
+            }
+        },
+        0x55 => write_hdma5(mut m, value),
+        0x68 => {
+            if m.hw_cgb {
+                m.bcps = value
+            }
+        },
+        0x69 => palette_data_write(mut m, true, value),
+        0x6a => {
+            if m.hw_cgb {
+                m.ocps = value
+            }
+        },
+        0x6b => palette_data_write(mut m, false, value),
+        0x6c => {
+            if m.cgb_mode {
+                m.opri = value & 0x01
+            }
+        },
+        0x70 => {
+            if m.cgb_mode {
+                m.svbk = value & 0x07
+                if m.svbk == 0 {
+                    m.svbk = 1
+                }
+            }
+        },
+        0x72 => {
+            if m.hw_cgb {
+                m.io.items.set(0x72, value)
+            }
+        },
+        0x73 => {
+            if m.hw_cgb {
+                m.io.items.set(0x73, value)
+            }
+        },
+        0x75 => {
+            if m.hw_cgb {
+                m.io.items.set(0x75, value)
+            }
+        },
         _ => ()
+    }
+}
+
+priv fn palette_data_write(mut m: Machine, bg: bool, value: u8) {
+    if !m.cgb_mode {
+        return
+    }
+    let idx = if bg { m.bcps } else { m.ocps }
+    if !palette_blocked(m) {
+        if bg {
+            m.bgpd.items.set((idx & 0x3f).to_u64(), value)
+        } else {
+            m.obpd.items.set((idx & 0x3f).to_u64(), value)
+        }
+    }
+    if (idx & 0x80) != 0 {
+        let next = 0x80 | ((idx.wrapping_add(1)) & 0x3f)
+        if bg {
+            m.bcps = next
+        } else {
+            m.ocps = next
+        }
+    }
+}
+
+priv fn write_hdma5(mut m: Machine, value: u8) {
+    if !m.cgb_mode {
+        return
+    }
+    m.hdma_left = (value & 0x7f) + 1
+    if (value & 0x80) == 0 && m.hdma_hblank {
+        m.hdma_hblank = false
+        m.hdma_active = false
+        return
+    }
+    m.hdma_line = 0xff
+    if (value & 0x80) == 0 {
+        hdma_gdma(mut m)
+    } else {
+        m.hdma_hblank = true
+        m.hdma_active = false
+        if ppu_mode(m) == 0 && m.ly < 144 {
+            m.hdma_active = true
+            m.hdma_line = m.ly
+            hdma_copy_block(mut m)
+        }
     }
 }
 
@@ -1257,11 +1840,13 @@ pub fn take_halt_bug(mut m: Machine) -> bool {
 
 pub fn enter_halt(mut m: Machine) {
     let p = pending(m)
-    if p != 0 && !m.ime {
+    let ime_on = m.ime || m.ime_delay != 0
+    if p != 0 && !ime_on {
         m.halt_bug = true
         m.halted = false
         m.just_halted = false
-    } else if p != 0 && m.ime {
+    } else if p != 0 && ime_on {
+        m.pc = m.pc.wrapping_sub(1)
         m.halted = false
         m.just_halted = false
     } else {

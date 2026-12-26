@@ -1,0 +1,111 @@
+namespace gb
+
+priv fn cgb_blank_rom() -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "CGBT"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x143, 0xc0)
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+priv fn cgb_rom_with(code: [u8]) -> Vec<u8> {
+    let rom = cgb_blank_rom()
+    for i in 0..code.len() {
+        rom.items.set(0x100 + i, code[i])
+    }
+    rom
+}
+
+priv fn boot_cgb(code: [u8]) -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(cgb_rom_with(code))?
+    gb.machine.boot_model(cart, true)?
+}
+
+test "VBK banks CGB VRAM independently" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    gb.machine.write(mut m, 0xff4f, 0x00)
+    gb.machine.write(mut m, 0x8000, 0x11)
+    gb.machine.write(mut m, 0xff4f, 0x01)
+    assert gb.machine.read(mut m, 0xff4f) == 0xff
+    gb.machine.write(mut m, 0x8000, 0x22)
+    assert gb.machine.read(mut m, 0x8000) == 0x22
+    gb.machine.write(mut m, 0xff4f, 0x00)
+    assert gb.machine.read(mut m, 0xff4f) == 0xfe
+    assert gb.machine.read(mut m, 0x8000) == 0x11
+}
+
+test "SVBK maps D000 through WRAM banks and treats 0 as 1" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xc000, 0xa0)
+    gb.machine.write(mut m, 0xff70, 0x01)
+    gb.machine.write(mut m, 0xd000, 0xb1)
+    gb.machine.write(mut m, 0xff70, 0x02)
+    gb.machine.write(mut m, 0xd000, 0xb2)
+    gb.machine.write(mut m, 0xff70, 0x00)
+    assert gb.machine.read(mut m, 0xff70) == 0xf9
+    assert gb.machine.read(mut m, 0xd000) == 0xb1
+    gb.machine.write(mut m, 0xff70, 0x02)
+    assert gb.machine.read(mut m, 0xd000) == 0xb2
+    assert gb.machine.read(mut m, 0xc000) == 0xa0
+}
+
+test "GDMA copies a 16-byte block into VRAM" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    for i in 0..16 {
+        gb.machine.write(mut m, 0xc000 + i.to_u16(), 0x40 + i.to_u8())
+        gb.machine.write(mut m, 0x8000 + i.to_u16(), 0x00)
+    }
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x80)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    gb.machine.write(mut m, 0xff55, 0x00)
+    for i in 0..16 {
+        assert gb.machine.read(mut m, 0x8000 + i.to_u16()) == 0x40 + i.to_u8()
+    }
+    assert gb.machine.read(mut m, 0xff55) == 0xff
+}
+
+test "HDMA copies one block while the LCD is off and can be paused" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    for i in 0..32 {
+        gb.machine.write(mut m, 0xc000 + i.to_u16(), 0x50 + i.to_u8())
+        gb.machine.write(mut m, 0x8000 + i.to_u16(), 0x00)
+    }
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x80)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    gb.machine.write(mut m, 0xff55, 0x81)
+    for i in 0..16 {
+        assert gb.machine.read(mut m, 0x8000 + i.to_u16()) == 0x50 + i.to_u8()
+    }
+    assert gb.machine.read(mut m, 0x8010) == 0x00
+    assert gb.machine.read(mut m, 0xff55) == 0x00
+    gb.machine.write(mut m, 0xff55, 0x00)
+    assert gb.machine.read(mut m, 0xff55) == 0x80
+    assert gb.machine.read(mut m, 0x8010) == 0x00
+}
+
+test "double-speed mode switches on STOP after KEY1 is armed" {
+    let m = boot_cgb([0x10, 0x00])?
+    assert !m.double_speed
+    assert gb.machine.read(mut m, 0xff4d) == 0x7e
+    gb.machine.write(mut m, 0xff4d, 0x01)
+    gb.cpu.step(mut m)?
+    assert m.double_speed
+    assert !m.stopped
+    assert gb.machine.read(mut m, 0xff4d) == 0xfe
+    let start = m.cycles
+    gb.machine.tick(mut m)
+    gb.machine.tick(mut m)
+    assert m.cycles == start + 2
+}

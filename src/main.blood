@@ -31,10 +31,7 @@ priv fn parse_u64_arg(text: str) -> u64 {
 }
 
 priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, model: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    if model == "cgb" {
-        return write_err("CGB mode is not implemented yet\n")
-    }
-    if model != "dmg" && model != "" {
+    if model != "dmg" && model != "cgb" && model != "" {
         return write_err("unknown model: $model\n")
     }
     let bytes = std.sys.Fs.read(rom_path) catch {
@@ -46,10 +43,21 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
             return write_err("$msg\n")
         }
     }
-    if cart.header.cgb_flag == 0xc0 {
+    let use_cgb = if model == "cgb" {
+        true
+    } else if model == "dmg" {
+        false
+    } else {
+        cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
+    }
+    if !use_cgb && cart.header.cgb_flag == 0xc0 {
         return write_err("CGB mode is not implemented yet\n")
     }
-    let machine = gb.machine.boot(cart) catch {
+    let machine = if use_cgb {
+        gb.machine.boot_model(cart, true)?
+    } else {
+        gb.machine.boot(cart)?
+    } catch {
         err => {
             let msg = gb.machine.error_text(err)
             return write_err("$msg\n")
@@ -63,7 +71,7 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
                 return write_err("$msg\n")
             }
         }
-        if machine.cycles > target * 70224 * 4 + 2000000 {
+        if machine.cycles > target * 70224 * 8 + 2000000 {
             return write_err("emulation exceeded cycle budget\n")
         }
     }
@@ -80,11 +88,11 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
     0
 }
 
-/// Phase 3 entry point: `--version` succeeds; `--headless` runs the DMG CPU and PPU.
+/// Phase 4 entry point: `--version` succeeds; `--headless` runs the DMG/CGB CPU and PPU.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() == 0 {
-        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg] [--dump-fb PATH] [--dump-json PATH] <rom>\n")
+        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] <rom>\n")
     }
     let first = args[0].clone()
     if first == "--version" {
@@ -97,7 +105,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         let frames: u64 = 600
         let dump_fb = ""
         let dump_json = ""
-        let model = "dmg"
+        let model = ""
         let rom = ""
         let i: u64 = 1
         while i < args.len() {
