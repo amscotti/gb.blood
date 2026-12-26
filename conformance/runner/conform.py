@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 2 scoreboard writer."""
+"""Conformance runner and Phase 3 scoreboard writer."""
 
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ def run_oracle(model: str, rom: Path, frames: int, out_rgb: Path, out_json: Path
 
 PHASE2_TIERS = frozenset({"cpu", "cartridge"})
 PHASE2_OPTIONAL = frozenset({"blargg/oam_bug", "blargg/interrupt_time"})
+PHASE3_TIERS = frozenset({"cpu", "cartridge", "dmg-ppu"})
 FIBONACCI = (3, 5, 8, 13, 21, 34)
 
 
@@ -77,6 +78,14 @@ def run_gb_headless(
 
 def phase2_required(case: dict) -> bool:
     return case.get("tier") in PHASE2_TIERS and case["id"] not in PHASE2_OPTIONAL
+
+
+def phase3_required(case: dict) -> bool:
+    if case["id"] in PHASE2_OPTIONAL:
+        return False
+    if case.get("tier") not in PHASE3_TIERS:
+        return False
+    return case.get("model") == "dmg"
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -154,7 +163,11 @@ def oracle_self_compare(manifest: dict) -> dict:
 def evaluate_case(case: dict, tmp: Path) -> dict:
     protocol = require_protocol(case)
     stem = safe_name(case["id"])
-    dump_fb = tmp / f"{stem}.gb.rgb" if protocol == "oracle-framebuffer" else None
+    dump_fb = (
+        tmp / f"{stem}.gb.rgb"
+        if protocol in {"oracle-framebuffer", "reference-image"}
+        else None
+    )
     dump_json = tmp / f"{stem}.gb.json" if protocol == "fibonacci" else None
     proc = run_gb_headless(case, dump_fb, dump_json)
     stderr = ((proc.stderr or "") + (proc.stdout or "")).strip()
@@ -187,7 +200,17 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
             )
             detail = f"{diffs} differing pixels"
     elif protocol == "reference-image":
-        detail = "reference-image comparison is a later-phase gate"
+        if case.get("model") != "dmg":
+            detail = "CGB mode is not implemented yet"
+        else:
+            got = dump_fb.read_bytes()
+            ref = read_png_rgb(str(ROOT / case["reference"]))
+            diffs = differing_pixels(got, ref)
+            if diffs == 0:
+                status = "pass"
+                detail = "0 differing pixels out of 23040"
+            else:
+                detail = f"{diffs} differing pixels out of 23040"
     return {
         "id": case["id"],
         "suite": case["suite"],
@@ -198,14 +221,14 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase2_required(case),
+        "required": phase3_required(case),
         "detail": detail,
     }
 
 
-def gb_phase2(manifest: dict) -> dict:
+def gb_phase3(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase2-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase3-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -215,41 +238,47 @@ def gb_phase2(manifest: dict) -> dict:
     required = [rec for rec in cases if rec["required"]]
     required_pass = sum(1 for rec in required if rec["status"] == "pass")
     required_fail = [rec["id"] for rec in required if rec["status"] != "pass"]
+    phase2 = [rec for rec in cases if phase2_required(rec)]
+    phase2_pass = sum(1 for rec in phase2 if rec["status"] == "pass")
     exceptions = [rec["id"] for rec in cases if rec["oracle_exception"]]
     scoreboard = {
-        "phase": 2,
+        "phase": 3,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
         "failing": len(cases) - passing,
-        "phase2_required": len(required),
-        "phase2_passing": required_pass,
-        "phase2_failing": required_fail,
+        "phase2_required": len(phase2),
+        "phase2_passing": phase2_pass,
+        "phase3_required": len(required),
+        "phase3_passing": required_pass,
+        "phase3_failing": required_fail,
         "oracle_exceptions": exceptions,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-2.json"
-    md_path = REPORTS / "phase-2.md"
+    json_path = REPORTS / "phase-3.json"
+    md_path = REPORTS / "phase-3.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     lines = [
-        "# Phase 2 scoreboard",
+        "# Phase 3 scoreboard",
         "",
-        "Phase 2 runs the SM83 CPU, timer, interrupt dispatch, OAM DMA as seen by",
-        "the CPU, and the DMG post-boot machine state on the cartridge bus.",
-        "Mooneye cases pass on the Fibonacci register signature. Blargg CPU cases",
-        "pass when the framebuffer matches the SameBoy oracle at the manifest",
-        "checkpoint. Later-phase tiers stay failing except where the Phase 2",
-        "interrupt path already satisfies a test. `blargg/oam_bug` needs the DMG",
-        "OAM corruption behavior and `blargg/interrupt_time` is a CGB ROM, so both",
-        "are recorded and are outside the Phase 2 gate.",
-        "`mooneye/acceptance/ppu/stat_irq_blocking` passes because the STAT",
-        "interrupt line already stays high until mode 3 clears it.",
+        "Phase 3 implements the DMG pixel-processing unit: background, window and",
+        "its internal line counter, 8x8 and 8x16 sprites, the 10-sprite line limit,",
+        "sprite priority, background-to-sprite priority, scrolling, DMG palettes,",
+        "STAT modes, LYC coincidence, and LCD enable and disable timing.",
+        "DMG output uses shade values `0x00`, `0x55`, `0xAA`, and `0xFF`.",
+        "`dmg-acid2` in DMG mode passes only on a pixel-exact match with",
+        "`reference-dmg.png`. Mooneye cases pass on the Fibonacci register",
+        "signature. Earlier CPU and cartridge gates remain required.",
+        "`blargg/oam_bug` needs DMG OAM corruption and `blargg/interrupt_time` is",
+        "a CGB ROM, so both stay outside the gate. CGB, APU, SDL, and MCP cases",
+        "fail loudly because those phases are not implemented.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
         f"- Failing: {scoreboard['failing']}",
         f"- Phase 2 required: {scoreboard['phase2_passing']}/{scoreboard['phase2_required']}",
+        f"- Phase 3 required: {scoreboard['phase3_passing']}/{scoreboard['phase3_required']}",
         f"- Known oracle exceptions (reported separately): {', '.join(exceptions)}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
@@ -265,12 +294,16 @@ def gb_phase2(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 2 required passing: {required_pass}/{len(required)}; "
+        f"Phase 3 required passing: {required_pass}/{len(required)}; "
+        f"Phase 2 required passing: {phase2_pass}/{len(phase2)}; "
         f"all passing: {passing}/{len(cases)}",
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 2 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 3 required cases failed: " + ", ".join(required_fail))
+    if phase2_pass != len(phase2):
+        failed = [rec["id"] for rec in phase2 if rec["status"] != "pass"]
+        raise SystemExit("Phase 2 required cases failed: " + ", ".join(failed))
     return scoreboard
 
 
@@ -299,7 +332,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase2(manifest)
+    gb_phase3(manifest)
     return 0
 
 

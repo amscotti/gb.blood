@@ -67,6 +67,12 @@ pub struct Machine {
     obp0: u8,
     obp1: u8,
     window_line: u8,
+    wy_armed: bool,
+    lyc_eq: bool,
+    first_line: bool,
+    mode3_end: u64,
+    line_obj: Vec<u8>,
+    line_obj_n: u8,
     stat_irq: bool,
     pub frames: u64,
     pub cycles: u64,
@@ -181,6 +187,12 @@ pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
         obp0: 0xff,
         obp1: 0xff,
         window_line: 0,
+        wy_armed: false,
+        lyc_eq: true,
+        first_line: false,
+        mode3_end: 252,
+        line_obj: filled(10, 0),
+        line_obj_n: 0,
         stat_irq: false,
         frames: 0,
         cycles: 0,
@@ -239,14 +251,52 @@ priv fn lcd_on(m: Machine) -> bool {
     (m.lcdc & 0x80) != 0
 }
 
+priv fn obj_height(m: Machine) -> u8 {
+    if (m.lcdc & 0x04) != 0 { 16 } else { 8 }
+}
+
+priv fn visible_ly(m: Machine) -> u8 {
+    if !lcd_on(m) {
+        0
+    } else if m.ly == 153 && m.ppu_dot >= 4 {
+        0
+    } else {
+        m.ly
+    }
+}
+
+priv fn mode3_start(m: Machine) -> u64 {
+    if m.first_line { 80 } else { 84 }
+}
+
 priv fn ppu_mode(m: Machine) -> u8 {
     if !lcd_on(m) {
         0
     } else if m.ly >= 144 {
         1
-    } else if m.ppu_dot < 80 {
+    } else if m.first_line && m.ppu_dot < 80 {
+        0
+    } else if !m.first_line && m.ppu_dot < 4 {
+        0
+    } else if m.ppu_dot < mode3_start(m) {
         2
-    } else if m.ppu_dot < 252 {
+    } else if m.ppu_dot + 3 < m.mode3_end {
+        3
+    } else {
+        0
+    }
+}
+
+priv fn irq_mode(m: Machine) -> u8 {
+    if !lcd_on(m) {
+        0
+    } else if m.ly >= 144 {
+        1
+    } else if m.first_line && m.ppu_dot < 80 {
+        0
+    } else if !m.first_line && m.ppu_dot < mode3_start(m) {
+        2
+    } else if m.ppu_dot + 2 < m.mode3_end {
         3
     } else {
         0
@@ -254,11 +304,43 @@ priv fn ppu_mode(m: Machine) -> u8 {
 }
 
 priv fn vram_blocked(m: Machine) -> bool {
-    lcd_on(m) && ppu_mode(m) == 3
+    if !lcd_on(m) || m.ly >= 144 {
+        false
+    } else if m.first_line {
+        m.ppu_dot >= 80 && m.ppu_dot < m.mode3_end
+    } else {
+        m.ppu_dot >= 78 && m.ppu_dot < m.mode3_end
+    }
 }
 
-priv fn oam_blocked(m: Machine) -> bool {
-    lcd_on(m) && (ppu_mode(m) == 2 || ppu_mode(m) == 3)
+priv fn vram_write_blocked(m: Machine) -> bool {
+    if !lcd_on(m) || m.ly >= 144 {
+        false
+    } else if m.first_line {
+        m.ppu_dot >= 80 && m.ppu_dot < m.mode3_end
+    } else {
+        m.ppu_dot >= 84 && m.ppu_dot < m.mode3_end
+    }
+}
+
+priv fn oam_read_blocked(m: Machine) -> bool {
+    if !lcd_on(m) || m.ly >= 144 {
+        false
+    } else if m.first_line {
+        ppu_mode(m) == 3
+    } else {
+        m.ppu_dot < m.mode3_end
+    }
+}
+
+priv fn oam_write_blocked(m: Machine) -> bool {
+    if !lcd_on(m) || m.ly >= 144 {
+        false
+    } else if m.first_line {
+        m.ppu_dot >= 80 && m.ppu_dot < m.mode3_end
+    } else {
+        (m.ppu_dot >= 4 && m.ppu_dot < 80) || (m.ppu_dot >= 84 && m.ppu_dot < m.mode3_end)
+    }
 }
 
 priv fn request_irq(mut m: Machine, bit: u8) {
@@ -266,15 +348,30 @@ priv fn request_irq(mut m: Machine, bit: u8) {
     m.io.items.set(0x0f, iff)
 }
 
-priv fn stat_update(mut m: Machine) {
-    if !lcd_on(m) {
-        m.stat_irq = false
-        return
+priv fn lyc_compare_ly(m: Machine) -> u8 {
+    if m.ly < 144 && !m.first_line && m.ppu_dot < 2 {
+        0xff
+    } else {
+        visible_ly(m)
     }
-    let mode = ppu_mode(m)
-    let lyc_eq = m.ly == m.lyc
+}
+
+priv fn refresh_lyc(mut m: Machine) {
+    if lcd_on(m) {
+        let ly = lyc_compare_ly(m)
+        if ly != 0xff {
+            m.lyc_eq = ly == m.lyc
+        }
+    }
+}
+
+priv fn stat_irq_line(m: Machine) -> bool {
+    if !lcd_on(m) {
+        return m.stat_irq
+    }
+    let mode = irq_mode(m)
     let irq = false
-    if (m.stat & 0x40) != 0 && lyc_eq {
+    if (m.stat & 0x40) != 0 && m.lyc_eq {
         irq = true
     }
     if (m.stat & 0x20) != 0 && mode == 2 {
@@ -286,7 +383,19 @@ priv fn stat_update(mut m: Machine) {
     if (m.stat & 0x08) != 0 && mode == 0 {
         irq = true
     }
+    if m.ly == 144 && m.ppu_dot < 4 && (m.stat & 0x20) != 0 {
+        irq = true
+    }
+    irq
+}
+
+priv fn stat_update(mut m: Machine) {
+    refresh_lyc(mut m)
+    let irq = stat_irq_line(m)
     if irq && !m.stat_irq {
+        if m.ly < 144 && !m.first_line && m.ppu_dot < 2 && irq_mode(m) == 2 {
+            return
+        }
         request_irq(mut m, 1)
     }
     m.stat_irq = irq
@@ -321,6 +430,128 @@ priv fn tile_pixel(m: Machine, tile_id: u8, y: u8, x: u8, signed_id: bool) -> u8
     c0 | (c1 << 1)
 }
 
+priv fn sprite_on_line(m: Machine, index: u8, ly: u8) -> bool {
+    let at = index.to_u64() * 4
+    let oy = m.oam[at]
+    let top = oy.to_u16()
+    let line = ly.to_u16() + 16
+    let height = obj_height(m).to_u16()
+    line >= top && line < top + height
+}
+
+priv fn scan_line_objs(mut m: Machine) {
+    m.line_obj_n = 0
+    if m.ly >= 144 {
+        return
+    }
+    for i in 0..40 {
+        if m.line_obj_n >= 10 {
+            break
+        }
+        if sprite_on_line(m, i.to_u8(), m.ly) {
+            m.line_obj.items.set(m.line_obj_n.to_u64(), i.to_u8())
+            m.line_obj_n += 1
+        }
+    }
+}
+
+priv fn window_draws_line(m: Machine) -> bool {
+    (m.lcdc & 0x20) != 0 && m.wy_armed && m.wx < 167
+}
+
+priv fn window_at_x(m: Machine, x: u8) -> bool {
+    window_draws_line(m) && x.wrapping_add(7) >= m.wx
+}
+
+priv fn sprite_penalty(m: Machine) -> u64 {
+    if (m.lcdc & 0x02) == 0 || m.line_obj_n == 0 {
+        return 0
+    }
+    let order = filled(10, 0)
+    for i in 0..m.line_obj_n.to_u64() {
+        order.items.set(i, m.line_obj[i])
+    }
+    for i in 0..m.line_obj_n.to_u64() {
+        for j in (i + 1)..m.line_obj_n.to_u64() {
+            let ai = order[i]
+            let aj = order[j]
+            let ax = m.oam[ai.to_u64() * 4 + 1]
+            let bx = m.oam[aj.to_u64() * 4 + 1]
+            if bx < ax || (bx == ax && aj < ai) {
+                order.items.set(i, aj)
+                order.items.set(j, ai)
+            }
+        }
+    }
+    let seen = filled(10, 0xff)
+    let seen_n: u8 = 0
+    let penalty: u64 = 0
+    let seen_x0 = false
+    for i in 0..m.line_obj_n.to_u64() {
+        let idx = order[i]
+        let ox = m.oam[idx.to_u64() * 4 + 1]
+        if ox >= 168 {
+            continue
+        }
+        penalty += 6
+        if ox == 0 {
+            if !seen_x0 {
+                penalty += 5
+                seen_x0 = true
+            }
+            continue
+        }
+        let screen_x = ox.to_i16() - 8
+        let tile_key: u8 = 0
+        let pos: u8 = 0
+        if window_at_x(m, if screen_x < 0 { 0 } else { screen_x.to_u8() }) {
+            let wx0 = if screen_x < 0 {
+                0
+            } else {
+                screen_x.to_u8().wrapping_add(7).wrapping_sub(m.wx)
+            }
+            tile_key = 0x80 | (wx0 / 8)
+            pos = wx0 % 8
+        } else {
+            let bg_x = screen_x + m.scx.to_i16()
+            let wrapped = if bg_x < 0 { bg_x + 256 } else { bg_x }
+            tile_key = (wrapped / 8).to_u8()
+            pos = (wrapped % 8).to_u8()
+        }
+        let already = false
+        for s in 0..seen_n.to_u64() {
+            if seen[s] == tile_key {
+                already = true
+            }
+        }
+        if !already {
+            if seen_n < 10 {
+                seen.items.set(seen_n.to_u64(), tile_key)
+                seen_n += 1
+            }
+            if pos < 5 {
+                penalty += (5 - pos).to_u64()
+            }
+        }
+    }
+    penalty
+}
+
+priv fn compute_mode3_end(mut m: Machine) {
+    scan_line_objs(mut m)
+    let len: u64 = 172 + (m.scx & 7).to_u64() + sprite_penalty(m)
+    if window_draws_line(m) {
+        len += 6
+    }
+    m.mode3_end = mode3_start(m) + len
+}
+
+priv fn arm_window(mut m: Machine) {
+    if lcd_on(m) && (m.lcdc & 0x20) != 0 && m.ly == m.wy && m.ly < 144 {
+        m.wy_armed = true
+    }
+}
+
 priv fn render_line(mut m: Machine) {
     if m.ly >= 144 {
         return
@@ -330,9 +561,10 @@ priv fn render_line(mut m: Machine) {
     let map_base: u64 = if (m.lcdc & 0x08) != 0 { 0x1c00 } else { 0x1800 }
     let win_map: u64 = if (m.lcdc & 0x40) != 0 { 0x1c00 } else { 0x1800 }
     let bg_on = (m.lcdc & 0x01) != 0
-    let win_on = (m.lcdc & 0x20) != 0 && m.wy <= ly && m.wx <= 166
+    let win_on = window_draws_line(m)
     let obj_on = (m.lcdc & 0x02) != 0
-    let obj_h: u8 = if (m.lcdc & 0x04) != 0 { 16 } else { 8 }
+    let obj_h = obj_height(m)
+    let drew_window = false
     for x in 0..160 {
         let color: u8 = 0
         if bg_on {
@@ -344,7 +576,8 @@ priv fn render_line(mut m: Machine) {
             let tile_id = if map_at < m.vram.len() { m.vram[map_at] } else { 0 }
             color = tile_pixel(m, tile_id, py % 8, px % 8, signed_id)
         }
-        if win_on && x.to_u8().wrapping_add(7) >= m.wx {
+        if win_on && window_at_x(m, x.to_u8()) {
+            drew_window = true
             let wx0 = x.to_u8().wrapping_add(7).wrapping_sub(m.wx)
             let tile_x = (wx0 / 8).to_u64()
             let tile_y = (m.window_line / 8).to_u64()
@@ -355,12 +588,14 @@ priv fn render_line(mut m: Machine) {
         let pal = m.bgp
         if obj_on {
             let best_x: u8 = 0xff
+            let best_i: u8 = 0xff
             let found = false
             let obj_color: u8 = 0
             let obj_pal = m.obp0
             let behind = false
-            for i in 0..40 {
-                let at = i * 4
+            for n in 0..m.line_obj_n.to_u64() {
+                let i = m.line_obj[n]
+                let at = i.to_u64() * 4
                 let oy = m.oam[at]
                 let ox = m.oam[at + 1]
                 let tile = m.oam[at + 2]
@@ -368,15 +603,11 @@ priv fn render_line(mut m: Machine) {
                 if ox == 0 || ox >= 168 {
                     continue
                 }
-                let sy = oy.wrapping_sub(16)
-                if ly < sy || ly >= sy.wrapping_add(obj_h) {
-                    continue
-                }
                 let sx = ox.wrapping_sub(8)
                 if x.to_u8() < sx || x.to_u8() >= sx.wrapping_add(8) {
                     continue
                 }
-                let py = ly.wrapping_sub(sy)
+                let py = (ly.to_u16() + 16 - oy.to_u16()).to_u8()
                 let px = x.to_u8().wrapping_sub(sx)
                 if (flags & 0x40) != 0 {
                     py = obj_h.wrapping_sub(1).wrapping_sub(py)
@@ -389,15 +620,16 @@ priv fn render_line(mut m: Machine) {
                 if c == 0 {
                     continue
                 }
-                if !found || ox < best_x {
+                if !found || ox < best_x || (ox == best_x && i < best_i) {
                     found = true
                     best_x = ox
+                    best_i = i
                     obj_color = c
                     obj_pal = if (flags & 0x10) != 0 { m.obp1 } else { m.obp0 }
                     behind = (flags & 0x80) != 0
                 }
             }
-            if found && !(behind && color != 0) {
+            if found && !(behind && bg_on && color != 0) {
                 color = obj_color
                 pal = obj_pal
             }
@@ -408,9 +640,19 @@ priv fn render_line(mut m: Machine) {
         m.fb.items.set(pix + 1, shade_v)
         m.fb.items.set(pix + 2, shade_v)
     }
-    if win_on {
+    if drew_window {
         m.window_line = m.window_line.wrapping_add(1)
     }
+}
+
+priv fn fill_white(mut m: Machine) {
+    for i in 0..FB_LEN {
+        m.fb.items.set(i, 0xff)
+    }
+}
+
+priv fn line_dots(m: Machine) -> u64 {
+    if m.first_line { 452 } else { LINE_DOTS }
 }
 
 priv fn ppu_tick(mut m: Machine) {
@@ -419,20 +661,26 @@ priv fn ppu_tick(mut m: Machine) {
         m.ppu_dot = 0
         return
     }
-    if m.ppu_dot == 252 && m.ly < 144 {
+    if m.ly < 144 && m.ppu_dot == mode3_start(m) {
+        compute_mode3_end(mut m)
+    }
+    if m.ly < 144 && m.ppu_dot == m.mode3_end {
         render_line(mut m)
     }
     m.ppu_dot += 1
-    if m.ly == 144 && m.ppu_dot == 5 {
+    if m.ly == 144 && m.ppu_dot == 1 {
         request_irq(mut m, 0)
     }
-    if m.ppu_dot >= LINE_DOTS {
+    if m.ppu_dot >= line_dots(m) {
         m.ppu_dot = 0
+        m.first_line = false
         m.ly = m.ly.wrapping_add(1)
         if m.ly.to_u64() >= FRAME_LINES {
             m.ly = 0
             m.window_line = 0
+            m.wy_armed = false
         }
+        arm_window(mut m)
     }
     stat_update(mut m)
 }
@@ -590,17 +838,6 @@ pub fn take_just_halted(mut m: Machine) -> bool {
     }
 }
 
-priv fn wait_vram(mut m: Machine) {
-    while vram_blocked(m) {
-        tick(mut m)
-    }
-}
-
-priv fn wait_oam(mut m: Machine) {
-    while oam_blocked(m) {
-        tick(mut m)
-    }
-}
 
 priv fn joyp_read(m: Machine) -> u8 {
     let sel = m.joyp_select
@@ -651,7 +888,9 @@ priv fn apu_read(m: Machine, reg: u8) -> u8 {
 
 priv fn stat_read(m: Machine) -> u8 {
     let v = 0x80 | (m.stat & 0x78) | ppu_mode(m)
-    if lcd_on(m) && m.ly == m.lyc {
+    if lcd_on(m) && lyc_compare_ly(m) != 0xff && m.lyc_eq {
+        v = v | 0x04
+    } else if !lcd_on(m) && m.lyc_eq {
         v = v | 0x04
     }
     v
@@ -666,17 +905,19 @@ pub fn read(mut m: Machine, addr: u16) -> u8 {
     if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
         m.cart.read(addr)
     } else if a < 0xa000 {
-        wait_vram(mut m)
-        m.vram[a - 0x8000]
+        if vram_blocked(m) {
+            0xff
+        } else {
+            m.vram[a - 0x8000]
+        }
     } else if a < 0xe000 {
         m.wram[a - 0xc000]
     } else if a < 0xfe00 {
         m.wram[a - 0xe000]
     } else if a < 0xfea0 {
-        if dma_oam_blocked(m) {
+        if dma_oam_blocked(m) || oam_read_blocked(m) {
             0xff
         } else {
-            wait_oam(mut m)
             m.oam[a - 0xfe00]
         }
     } else if a < 0xff00 {
@@ -744,7 +985,7 @@ priv fn read_io(m: Machine, addr: u16) -> u8 {
         0x41 => stat_read(m),
         0x42 => m.scy,
         0x43 => m.scx,
-        0x44 => if lcd_on(m) { m.ly } else { 0 },
+        0x44 => visible_ly(m),
         0x45 => m.lyc,
         0x46 => m.io[0x46],
         0x47 => m.bgp,
@@ -765,17 +1006,19 @@ pub fn write(mut m: Machine, addr: u16, value: u8) {
     if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
         m.cart.write(addr, value)
     } else if a < 0xa000 {
-        wait_vram(mut m)
-        m.vram.items.set(a - 0x8000, value)
+        if vram_write_blocked(m) {
+            ()
+        } else {
+            m.vram.items.set(a - 0x8000, value)
+        }
     } else if a < 0xe000 {
         m.wram.items.set(a - 0xc000, value)
     } else if a < 0xfe00 {
         m.wram.items.set(a - 0xe000, value)
     } else if a < 0xfea0 {
-        if dma_oam_blocked(m) {
+        if dma_oam_blocked(m) || oam_write_blocked(m) {
             ()
         } else {
-            wait_oam(mut m)
             m.oam.items.set(a - 0xfe00, value)
         }
     } else if a < 0xff00 {
@@ -902,23 +1145,38 @@ priv fn write_io(mut m: Machine, addr: u16, value: u8) {
                 m.ly = 0
                 m.ppu_dot = 0
                 m.window_line = 0
+                m.wy_armed = false
+                m.first_line = false
+                m.line_obj_n = 0
+                fill_white(mut m)
             }
             if !was && lcd_on(m) {
                 m.ly = 0
                 m.ppu_dot = 0
                 m.window_line = 0
+                m.wy_armed = false
+                m.first_line = true
+                m.mode3_end = 252
+                m.line_obj_n = 0
+                arm_window(mut m)
             }
-            stat_update(mut m)
+            if lcd_on(m) {
+                stat_update(mut m)
+            }
         },
         0x41 => {
             m.stat = value & 0x78
-            stat_update(mut m)
+            if lcd_on(m) {
+                stat_update(mut m)
+            }
         },
         0x42 => m.scy = value,
         0x43 => m.scx = value,
         0x45 => {
             m.lyc = value
-            stat_update(mut m)
+            if lcd_on(m) {
+                stat_update(mut m)
+            }
         },
         0x46 => {
             m.io.items.set(0x46, value)
@@ -929,7 +1187,10 @@ priv fn write_io(mut m: Machine, addr: u16, value: u8) {
         0x47 => m.bgp = value,
         0x48 => m.obp0 = value,
         0x49 => m.obp1 = value,
-        0x4a => m.wy = value,
+        0x4a => {
+            m.wy = value
+            arm_window(mut m)
+        },
         0x4b => m.wx = value,
         _ => ()
     }
