@@ -18,6 +18,14 @@ MANIFEST = ROOT / "conformance" / "manifest.toml"
 CACHE = ROOT / "conformance" / "cache"
 ROMS = ROOT / "conformance" / "roms"
 
+KNOWN_PROTOCOLS = frozenset({"fibonacci", "reference-image", "oracle-framebuffer"})
+SUITE_PROTOCOLS = {
+    "acid2": "reference-image",
+    "mooneye": "fibonacci",
+    "blargg": "oracle-framebuffer",
+    "samesuite": "oracle-framebuffer",
+}
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -47,6 +55,37 @@ def extract_tar(archive: Path, dest: Path) -> Path:
 def load_manifest() -> dict:
     with MANIFEST.open("rb") as fh:
         return tomllib.load(fh)
+
+
+def require_protocol(case: dict) -> str:
+    case_id = case.get("id", "<unknown>")
+    if "protocol" not in case:
+        raise SystemExit(f"{case_id}: missing result protocol")
+    protocol = case["protocol"]
+    if not isinstance(protocol, str) or protocol.strip() == "":
+        raise SystemExit(f"{case_id}: empty result protocol")
+    if protocol not in KNOWN_PROTOCOLS:
+        raise SystemExit(f"{case_id}: unknown result protocol {protocol!r}")
+    suite = case.get("suite")
+    expected = SUITE_PROTOCOLS.get(suite)
+    if expected is None:
+        raise SystemExit(f"{case_id}: unknown suite {suite!r}")
+    if protocol != expected:
+        raise SystemExit(
+            f"{case_id}: protocol {protocol!r} does not match suite {suite!r} "
+            f"(expected {expected!r})"
+        )
+    return protocol
+
+
+def validate_manifest(manifest: dict) -> None:
+    cases = manifest.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise SystemExit("manifest has no cases")
+    for case in cases:
+        if not isinstance(case, dict):
+            raise SystemExit("manifest case is not a table")
+        require_protocol(case)
 
 
 def ensure_archive(name: str, spec: dict) -> Path:
@@ -160,6 +199,7 @@ def fetch_all() -> dict:
     CACHE.mkdir(parents=True, exist_ok=True)
     ROMS.mkdir(parents=True, exist_ok=True)
     manifest = load_manifest()
+    validate_manifest(manifest)
     verify_acid2(manifest)
     fetch_blargg(manifest)
     fetch_mooneye(manifest)

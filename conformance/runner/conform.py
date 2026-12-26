@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fetch import ROOT, fetch_all, load_manifest, sha256_file
+from fetch import ROOT, fetch_all, require_protocol, validate_manifest
 from png import differing_pixels, read_png_rgb
 
 ORACLE = ROOT / "conformance" / "oracle" / "build" / "sameboy_oracle"
@@ -66,6 +66,9 @@ def acid2_oracle_gate(manifest: dict) -> list[dict]:
     for case in manifest["cases"]:
         if case["suite"] != "acid2":
             continue
+        protocol = require_protocol(case)
+        if protocol != "reference-image":
+            raise SystemExit(f"{case['id']}: acid2 requires the reference-image protocol")
         rgb_path = tmp / f"{safe_name(case['id'])}.rgb"
         run_oracle(case["model"], ROOT / case["path"], case["checkpoint"], rgb_path, None)
         got = rgb_path.read_bytes()
@@ -95,7 +98,9 @@ def oracle_self_compare(manifest: dict) -> dict:
     identical = 0
     total = 0
     mismatches = []
+    validate_manifest(manifest)
     for case in manifest["cases"]:
+        protocol = require_protocol(case)
         total += 1
         rom = ROOT / case["path"]
         stem = safe_name(case["id"])
@@ -106,7 +111,7 @@ def oracle_self_compare(manifest: dict) -> dict:
         run_oracle(case["model"], rom, case["checkpoint"], a_rgb, a_json)
         run_oracle(case["model"], rom, case["checkpoint"], b_rgb, b_json)
         same = a_rgb.read_bytes() == b_rgb.read_bytes() and a_json.read_text() == b_json.read_text()
-        if same:
+        if same and protocol in {"fibonacci", "reference-image", "oracle-framebuffer"}:
             identical += 1
         else:
             mismatches.append(case["id"])
@@ -130,7 +135,9 @@ def oracle_self_compare(manifest: dict) -> dict:
 def gb_baseline(manifest: dict) -> dict:
     cases = []
     passing = 0
+    validate_manifest(manifest)
     for case in manifest["cases"]:
+        protocol = require_protocol(case)
         rom = ROOT / case["path"]
         proc = run_gb(rom)
         stderr = (proc.stderr or "") + (proc.stdout or "")
@@ -150,7 +157,7 @@ def gb_baseline(manifest: dict) -> dict:
             "suite": case["suite"],
             "tier": case["tier"],
             "model": case["model"],
-            "protocol": case["protocol"],
+            "protocol": protocol,
             "checkpoint": case["checkpoint"],
             "status": status,
             "gb_exit": proc.returncode,
@@ -209,6 +216,7 @@ def main() -> int:
         raise SystemExit("oracle driver is missing; run ./dev oracle first")
 
     manifest = fetch_all()
+    validate_manifest(manifest)
     if args.acid2_only:
         acid2_oracle_gate(manifest)
         return 0
