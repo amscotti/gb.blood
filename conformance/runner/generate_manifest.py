@@ -35,9 +35,11 @@ MOONEYE_EXCLUDE = {
     "acceptance/boot_regs-sgb2.gb",
 }
 
+# CGB cases target revision E, matching the SameBoy oracle.
+# boot_div-cgb0 is excluded: Mooneye records pass only on CGB revision 0
+# and fail on CGB ABCDE, matching the DMG revision 0 boot-test exclusion.
 MOONEYE_CGB_MISC = {
     "misc/bits/unused_hwio-C.gb",
-    "misc/boot_div-cgb0.gb",
     "misc/boot_div-cgbABCDE.gb",
     "misc/boot_hwio-C.gb",
     "misc/boot_regs-cgb.gb",

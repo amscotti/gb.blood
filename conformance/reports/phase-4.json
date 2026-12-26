@@ -1,18 +1,16 @@
 {
   "phase": 4,
   "engine": "gb",
-  "cases": 180,
+  "cases": 179,
   "passing": 114,
-  "failing": 66,
+  "failing": 65,
   "phase2_required": 86,
   "phase2_passing": 86,
   "phase3_required": 99,
   "phase3_passing": 99,
-  "phase4_required": 113,
+  "phase4_required": 112,
   "phase4_passing": 112,
-  "phase4_failing": [
-    "mooneye/misc/boot_div-cgb0"
-  ],
+  "phase4_failing": [],
   "oracle_exceptions": [
     "samesuite/apu/channel_1/channel_1_sweep_restart_2",
     "samesuite/apu/channel_4/channel_4_freq_change"
@@ -1395,19 +1393,6 @@
       "oracle_exception": false,
       "required": true,
       "detail": "fibonacci"
-    },
-    {
-      "id": "mooneye/misc/boot_div-cgb0",
-      "suite": "mooneye",
-      "tier": "cgb",
-      "model": "cgb",
-      "protocol": "fibonacci",
-      "checkpoint": 600,
-      "status": "fail",
-      "gb_exit": 0,
-      "oracle_exception": false,
-      "required": true,
-      "detail": "registers 66,66,66,66,66,66"
     },
     {
       "id": "mooneye/misc/boot_div-cgbABCDE",
