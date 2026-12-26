@@ -1,16 +1,76 @@
 namespace gb.cartridge
 
-fn synthetic_rom() -> Vec<u8> {
-    let rom = Vec.filled(header_len(), 0u8)
-    let title = "PHASE0CART"
+fn put_title(mut rom: Vec<u8>, title: str) {
     for i in 0..title.len() {
         rom.items.set(0x134 + i, title.byte(i))
     }
+}
+
+fn stamp_logo(mut rom: Vec<u8>, at: u64) {
+    let logo: [u8; 48] = [
+        0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83,
+        0x00, 0x0c, 0x00, 0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e,
+        0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd, 0xd9, 0x99, 0xbb, 0xbb, 0x67, 0x63,
+        0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc, 0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e
+    ]
+    for i in 0..48 {
+        rom.items.set(at + i, logo[i])
+    }
+}
+
+fn rom_len_for(code: u8) -> u64 {
+    match code {
+        0x00 => 32 * 1024,
+        0x01 => 64 * 1024,
+        0x02 => 128 * 1024,
+        0x03 => 256 * 1024,
+        0x04 => 512 * 1024,
+        0x05 => 1024 * 1024,
+        0x06 => 2 * 1024 * 1024,
+        0x07 => 4 * 1024 * 1024,
+        0x08 => 8 * 1024 * 1024,
+        _ => 32 * 1024
+    }
+}
+
+fn build_rom(title: str, cgb: u8, cart_type: u8, rom_size: u8, ram_size: u8) -> Vec<u8> {
+    let len = rom_len_for(rom_size)
+    let rom = Vec.filled(len, 0u8)
+    put_title(mut rom, title)
+    rom.items.set(0x143, cgb)
+    rom.items.set(0x147, cart_type)
+    rom.items.set(0x148, rom_size)
+    rom.items.set(0x149, ram_size)
+    stamp_logo(mut rom, 0x104)
+    let banks = len / 0x4000
+    for bank in 0..banks {
+        let mark = (bank & 0xff).to_u8()
+        let start = bank * 0x4000
+        for i in 0..0x4000 {
+            if start + i >= 0x150 {
+                rom.items.set(start + i, mark)
+            }
+        }
+        if start + 1 >= 0x150 {
+            rom.items.set(start, mark)
+            rom.items.set(start + 1, (bank >> 8).to_u8())
+        }
+    }
+    rom
+}
+
+fn synthetic_rom() -> Vec<u8> {
+    let rom = Vec.filled(header_len(), 0u8)
+    put_title(mut rom, "PHASE0CART")
     rom.items.set(0x143, 0x80)
     rom.items.set(0x147, 0x01)
     rom.items.set(0x148, 0x00)
     rom.items.set(0x149, 0x02)
     rom
+}
+
+fn load_built(title: str, cgb: u8, cart_type: u8, rom_size: u8, ram_size: u8) -> Cartridge fails { Error } {
+    load(build_rom(title, cgb, cart_type, rom_size, ram_size))?
 }
 
 test "synthetic cartridge header is parsed from memory" {
@@ -30,9 +90,215 @@ test "short cartridge image is rejected" {
         false
     } catch {
         Error.TooShort { len } => len == 16,
-        Error.BadTitle => false
+        Error.BadTitle => false,
+        Error.UnsupportedCartridge { .. } => false,
+        Error.BadRomSize { .. } => false,
+        Error.BadRamSize { .. } => false,
+        Error.ImageTooSmall { .. } => false,
+        Error.Zip(_) => false
     }
     assert rejected
+}
+
+test "header reports title CGB flag type ROM size and RAM size for each mapper family" {
+    let cases = [
+        ("ROMONLY", 0x00u8, 0x00u8, 0x00u8, 0x00u8),
+        ("MBC1CART", 0x80u8, 0x03u8, 0x05u8, 0x03u8),
+        ("MBC2CART", 0x00u8, 0x06u8, 0x03u8, 0x00u8),
+        ("MBC3CART", 0xc0u8, 0x10u8, 0x06u8, 0x03u8),
+        ("MBC5CART", 0x80u8, 0x1bu8, 0x07u8, 0x04u8)
+    ]
+    for case in cases {
+        let header = parse_header(build_rom(case.0, case.1, case.2, case.3, case.4))?
+        assert header.title == case.0
+        assert header.cgb_flag == case.1
+        assert header.cartridge_type == case.2
+        assert header.rom_size == case.3
+        assert header.ram_size == case.4
+    }
+}
+
+test "unsupported cartridge type fails loudly and is not treated as ROM-only" {
+    let rom = build_rom("MMM01", 0x00, 0x0b, 0x00, 0x00)
+    let rejected = try {
+        load(rom)?
+        false
+    } catch {
+        Error.UnsupportedCartridge { cartridge_type } => cartridge_type == 0x0b,
+        Error.TooShort { .. } => false,
+        Error.BadTitle => false,
+        Error.BadRomSize { .. } => false,
+        Error.BadRamSize { .. } => false,
+        Error.ImageTooSmall { .. } => false,
+        Error.Zip(_) => false
+    }
+    assert rejected
+}
+
+test "ROM-only reads bank 0 and bank 1" {
+    let cart = load_built("ROMONLY", 0x00, 0x00, 0x01, 0x00)?
+    assert cart.read(0x0150) == 0
+    assert cart.read(0x4000) == 1
+    cart.write(0x2000, 0x02)
+    assert cart.read(0x4000) == 1
+}
+
+test "MBC1 ROM and RAM banking" {
+    let cart = load_built("MBC1CART", 0x00, 0x03, 0x05, 0x03)?
+    assert cart.read(0x4000) == 1
+    cart.write(0x2000, 0x05)
+    assert cart.read(0x4000) == 5
+    cart.write(0x2000, 0x00)
+    assert cart.read(0x4000) == 1
+    cart.write(0x0000, 0x0a)
+    cart.write(0x4000, 0x02)
+    cart.write(0x6000, 0x01)
+    cart.write(0xa000, 0x5a)
+    cart.write(0x4000, 0x01)
+    cart.write(0xa000, 0xa5)
+    cart.write(0x4000, 0x02)
+    assert cart.read(0xa000) == 0x5a
+    cart.write(0x4000, 0x01)
+    assert cart.read(0xa000) == 0xa5
+}
+
+test "MBC1 mode bit remaps the 0000-3FFF window" {
+    let cart = load_built("MBC1MODE", 0x00, 0x03, 0x05, 0x03)?
+    cart.write(0x4000, 0x01)
+    cart.write(0x6000, 0x00)
+    assert cart.read(0x0104) == 0xce
+    cart.write(0x6000, 0x01)
+    assert cart.read(0x4000) == 0x21
+    assert cart.read(0x0150) == 0x20
+}
+
+test "MBC1 multicart bank wiring uses 4-bit BANK1" {
+    let rom = build_rom("MBC1M", 0x00, 0x01, 0x05, 0x00)
+    stamp_logo(mut rom, 0x40104)
+    let cart = load(rom)?
+    assert cart.kind == Kind.Mbc1 { multicart: true }
+    cart.write(0x2000, 0x1f)
+    assert cart.read(0x4000) == 0x0f
+    cart.write(0x4000, 0x01)
+    cart.write(0x2000, 0x02)
+    assert cart.read(0x4000) == 0x12
+    cart.write(0x6000, 0x01)
+    assert cart.read(0x0150) == 0x10
+}
+
+test "MBC1 RAM enable and disable are enforced" {
+    let cart = load_built("MBC1RAM", 0x00, 0x03, 0x05, 0x02)?
+    cart.write(0xa000, 0x11)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa000, 0x11)
+    assert cart.read(0xa000) == 0x11
+    cart.write(0x0000, 0x00)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    assert cart.read(0xa000) == 0x11
+}
+
+test "MBC2 ROM banking and 4-bit RAM" {
+    let cart = load_built("MBC2CART", 0x00, 0x06, 0x03, 0x00)?
+    assert cart.read(0x4000) == 1
+    cart.write(0x2100, 0x04)
+    assert cart.read(0x4000) == 4
+    cart.write(0x2100, 0x00)
+    assert cart.read(0x4000) == 1
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa000, 0xab)
+    assert cart.read(0xa000) == 0xfb
+    cart.write(0xa1ff, 0x3c)
+    assert cart.read(0xa1ff) == 0xfc
+    assert cart.read(0xa200) == 0xfb
+}
+
+test "MBC2 RAM enable and disable are enforced" {
+    let cart = load_built("MBC2RAM", 0x00, 0x06, 0x02, 0x00)?
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa010, 0x07)
+    assert cart.read(0xa010) == 0xf7
+    cart.write(0x0000, 0x00)
+    assert cart.read(0xa010) == 0xff
+    cart.write(0x0100, 0x0a)
+    assert cart.read(0xa010) == 0xff
+    cart.write(0x0000, 0x0a)
+    assert cart.read(0xa010) == 0xf7
+}
+
+test "MBC3 ROM and RAM banking plus RTC latch" {
+    let cart = load_built("MBC3CART", 0x00, 0x10, 0x06, 0x03)?
+    cart.write(0x2000, 0x09)
+    assert cart.read(0x4000) == 9
+    cart.write(0x2000, 0x00)
+    assert cart.read(0x4000) == 1
+    cart.write(0x0000, 0x0a)
+    cart.write(0x4000, 0x02)
+    cart.write(0xa000, 0x44)
+    cart.write(0x4000, 0x01)
+    cart.write(0xa000, 0x55)
+    cart.write(0x4000, 0x02)
+    assert cart.read(0xa000) == 0x44
+    cart.write(0x4000, 0x08)
+    cart.write(0xa000, 12)
+    cart.write(0x6000, 0x00)
+    cart.write(0x6000, 0x01)
+    assert cart.read(0xa000) == 12
+    cart.write(0xa000, 34)
+    assert cart.read(0xa000) == 12
+    cart.write(0x6000, 0x00)
+    cart.write(0x6000, 0x01)
+    assert cart.read(0xa000) == 34
+}
+
+test "MBC3 RAM enable and disable are enforced" {
+    let cart = load_built("MBC3RAM", 0x00, 0x13, 0x05, 0x03)?
+    cart.write(0x4000, 0x01)
+    cart.write(0xa000, 0x77)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa000, 0x77)
+    assert cart.read(0xa000) == 0x77
+    cart.write(0x0000, 0x09)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    assert cart.read(0xa000) == 0x77
+}
+
+test "MBC5 9-bit ROM banking and RAM banking" {
+    let cart = load_built("MBC5CART", 0x00, 0x1b, 0x08, 0x03)?
+    cart.write(0x2000, 0x00)
+    assert cart.read(0x4000) == 0
+    cart.write(0x2000, 0x05)
+    assert cart.read(0x4000) == 5
+    cart.write(0x3000, 0x01)
+    cart.write(0x2000, 0x00)
+    assert cart.read(0x4000) == 0
+    assert cart.read(0x4001) == 1
+    cart.write(0x2000, 0x01)
+    assert cart.read(0x4000) == 1
+    assert cart.read(0x4001) == 1
+    cart.write(0x0000, 0x0a)
+    cart.write(0x4000, 0x02)
+    cart.write(0xa000, 0x91)
+    cart.write(0x4000, 0x03)
+    cart.write(0xa000, 0x19)
+    cart.write(0x4000, 0x02)
+    assert cart.read(0xa000) == 0x91
+}
+
+test "MBC5 RAM enable and disable are enforced" {
+    let cart = load_built("MBC5RAM", 0x00, 0x1a, 0x05, 0x03)?
+    cart.write(0xa000, 0x22)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa000, 0x22)
+    assert cart.read(0xa000) == 0x22
+    cart.write(0x0000, 0x00)
+    assert cart.read(0xa000) == 0xff
+    cart.write(0x0000, 0x0a)
+    assert cart.read(0xa000) == 0x22
 }
 
 test "gb version text is stable" {

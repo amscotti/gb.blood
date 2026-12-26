@@ -5,10 +5,19 @@ pub fn header_len() -> u64 {
     0x150
 }
 
+const ROM_BANK: u64 = 0x4000
+const RAM_BANK: u64 = 0x2000
+const MBC2_RAM_LEN: u64 = 512
+
 @derive(Copy, Eq, Show)
 pub enum Error {
     TooShort { len: u64 },
-    BadTitle
+    BadTitle,
+    UnsupportedCartridge { cartridge_type: u8 },
+    BadRomSize { rom_size: u8 },
+    BadRamSize { ram_size: u8 },
+    ImageTooSmall { len: u64, expected: u64 },
+    Zip(gb.zip.Error)
 }
 
 @derive(Eq, Show)
@@ -20,16 +29,58 @@ pub struct Header {
     pub ram_size: u8
 }
 
-fn byte_at(rom: Vec<u8>, at: u64) -> u8 fails { Error } {
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    RomOnly { ram: bool },
+    Mbc1 { multicart: bool },
+    Mbc2,
+    Mbc3 { rtc: bool },
+    Mbc5 { rumble: bool }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rtc {
+    pub seconds: u8,
+    pub minutes: u8,
+    pub hours: u8,
+    pub days_low: u8,
+    pub days_high: u8
+}
+
+pub struct Cartridge {
+    pub header: Header,
+    pub kind: Kind,
+    rom: Vec<u8>,
+    ram: Vec<u8>,
+    ram_enabled: bool,
+    rom_bank_low: u16,
+    ram_bank: u8,
+    banking_mode: u8,
+    rtc: Rtc,
+    rtc_latched: Rtc,
+    rtc_latch_armed: bool,
+    rtc_mapped: bool
+}
+
+priv fn byte_at(rom: Vec<u8>, at: u64) -> u8 fails { Error } {
     if at >= rom.len() {
         fail .TooShort { len: rom.len() }
     }
     rom.byte(at)
 }
 
-fn title_from(rom: Vec<u8>) -> str fails { Error } {
+priv fn title_limit(cgb_flag: u8) -> u64 {
+    if cgb_flag == 0x80 || cgb_flag == 0xc0 {
+        15
+    } else {
+        16
+    }
+}
+
+priv fn title_from(rom: Vec<u8>, cgb_flag: u8) -> str fails { Error } {
     let title = std.bytes.Bytes.new()
-    for i in 0..16 {
+    let limit = title_limit(cgb_flag)
+    for i in 0..limit {
         let b = byte_at(rom, 0x134 + i)?
         if b == 0 {
             break
@@ -46,11 +97,451 @@ pub fn parse_header(rom: Vec<u8>) -> Header fails { Error } {
     if rom.len() < header_len() {
         fail .TooShort { len: rom.len() }
     }
+    let cgb_flag = byte_at(rom, 0x143)?
     Header {
-        title: title_from(rom)?,
-        cgb_flag: byte_at(rom, 0x143)?,
+        title: title_from(rom, cgb_flag)?,
+        cgb_flag,
         cartridge_type: byte_at(rom, 0x147)?,
         rom_size: byte_at(rom, 0x148)?,
         ram_size: byte_at(rom, 0x149)?
+    }
+}
+
+priv fn rom_bytes_for(code: u8) -> u64 fails { Error } {
+    match code {
+        0x00 => 32 * 1024,
+        0x01 => 64 * 1024,
+        0x02 => 128 * 1024,
+        0x03 => 256 * 1024,
+        0x04 => 512 * 1024,
+        0x05 => 1024 * 1024,
+        0x06 => 2 * 1024 * 1024,
+        0x07 => 4 * 1024 * 1024,
+        0x08 => 8 * 1024 * 1024,
+        _ => fail .BadRomSize { rom_size: code }
+    }
+}
+
+priv fn ram_bytes_for(code: u8) -> u64 fails { Error } {
+    match code {
+        0x00 => 0,
+        0x01 => 2 * 1024,
+        0x02 => 8 * 1024,
+        0x03 => 32 * 1024,
+        0x04 => 128 * 1024,
+        0x05 => 64 * 1024,
+        _ => fail .BadRamSize { ram_size: code }
+    }
+}
+
+priv fn logo_matches(rom: Vec<u8>, at: u64) -> bool {
+    let logo: [u8; 48] = [
+        0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83,
+        0x00, 0x0c, 0x00, 0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e,
+        0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd, 0xd9, 0x99, 0xbb, 0xbb, 0x67, 0x63,
+        0x6e, 0x0e, 0xec, 0xcc, 0xdd, 0xdc, 0x99, 0x9f, 0xbb, 0xb9, 0x33, 0x3e
+    ]
+    if at + 48 > rom.len() {
+        return false
+    }
+    for i in 0..48 {
+        if rom.byte(at + i) != logo[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_mbc1_multicart(rom: Vec<u8>, header: Header) -> bool {
+    header.rom_size == 0x05 && logo_matches(rom, 0x104) && logo_matches(rom, 0x40104)
+}
+
+/// Select the mapper family for a cartridge type. Unsupported types fail loudly.
+pub fn kind_for(rom: Vec<u8>, header: Header) -> Kind fails { Error } {
+    match header.cartridge_type {
+        0x00 => .RomOnly { ram: false },
+        0x08 => .RomOnly { ram: true },
+        0x09 => .RomOnly { ram: true },
+        0x01 => .Mbc1 { multicart: is_mbc1_multicart(rom, header) },
+        0x02 => .Mbc1 { multicart: is_mbc1_multicart(rom, header) },
+        0x03 => .Mbc1 { multicart: is_mbc1_multicart(rom, header) },
+        0x05 => .Mbc2,
+        0x06 => .Mbc2,
+        0x0f => .Mbc3 { rtc: true },
+        0x10 => .Mbc3 { rtc: true },
+        0x11 => .Mbc3 { rtc: false },
+        0x12 => .Mbc3 { rtc: false },
+        0x13 => .Mbc3 { rtc: false },
+        0x19 => .Mbc5 { rumble: false },
+        0x1a => .Mbc5 { rumble: false },
+        0x1b => .Mbc5 { rumble: false },
+        0x1c => .Mbc5 { rumble: true },
+        0x1d => .Mbc5 { rumble: true },
+        0x1e => .Mbc5 { rumble: true },
+        other => fail .UnsupportedCartridge { cartridge_type: other }
+    }
+}
+
+priv fn zero_rtc() -> Rtc {
+    Rtc { seconds: 0, minutes: 0, hours: 0, days_low: 0, days_high: 0 }
+}
+
+priv fn ram_len_for(kind: Kind, header: Header) -> u64 fails { Error } {
+    match kind {
+        .Mbc2 => MBC2_RAM_LEN,
+        .RomOnly { ram } => if ram { ram_bytes_for(header.ram_size)? } else { 0 },
+        .Mbc1 { .. } => ram_bytes_for(header.ram_size)?,
+        .Mbc3 { .. } => ram_bytes_for(header.ram_size)?,
+        .Mbc5 { .. } => ram_bytes_for(header.ram_size)?
+    }
+}
+
+/// Decode a `.zip` archive when needed and return the raw cartridge image.
+pub fn image_bytes(move data: Vec<u8>) -> Vec<u8> fails { Error } {
+    if gb.zip.is_zip(data) {
+        gb.zip.extract_rom(data) catch {
+            err => fail .Zip(err)
+        }
+    } else {
+        data
+    }
+}
+
+/// Load a cartridge image, selecting ROM-only, MBC1, MBC2, MBC3, or MBC5.
+pub fn load(move rom: Vec<u8>) -> Cartridge fails { Error } {
+    let header = parse_header(rom)?
+    let kind = kind_for(rom, header)?
+    let expected = rom_bytes_for(header.rom_size)?
+    if rom.len() < expected {
+        fail .ImageTooSmall { len: rom.len(), expected }
+    }
+    let ram_len = ram_len_for(kind, header)?
+    Cartridge {
+        header,
+        kind,
+        rom,
+        ram: Vec.filled(ram_len, 0u8),
+        ram_enabled: false,
+        rom_bank_low: 1,
+        ram_bank: 0,
+        banking_mode: 0,
+        rtc: zero_rtc(),
+        rtc_latched: zero_rtc(),
+        rtc_latch_armed: false,
+        rtc_mapped: false
+    }
+}
+
+/// Load a `.gb`, `.gbc`, or `.zip` image.
+pub fn load_image(move data: Vec<u8>) -> Cartridge fails { Error } {
+    load(image_bytes(move data)?)?
+}
+
+priv fn rom_bank_count(cart: Cartridge) -> u64 {
+    let n = cart.rom.len() / ROM_BANK
+    if n == 0 { 1 } else { n }
+}
+
+priv fn ram_bank_count(cart: Cartridge) -> u64 {
+    if cart.ram.len() == 0 {
+        0
+    } else if cart.kind is .Mbc2 {
+        1
+    } else {
+        let n = cart.ram.len() / RAM_BANK
+        if n == 0 { 1 } else { n }
+    }
+}
+
+priv fn mask_rom_bank(cart: Cartridge, bank: u64) -> u64 {
+    bank % rom_bank_count(cart)
+}
+
+priv fn rom_read(cart: Cartridge, bank: u64, offset: u64) -> u8 {
+    let mapped = mask_rom_bank(cart, bank)
+    let at = mapped * ROM_BANK + offset
+    if at >= cart.rom.len() {
+        0xff
+    } else {
+        cart.rom.byte(at)
+    }
+}
+
+priv fn ram_read_byte(cart: Cartridge, bank: u64, offset: u64) -> u8 {
+    if cart.ram.len() == 0 {
+        return 0xff
+    }
+    if cart.kind is .Mbc2 {
+        let at = offset % MBC2_RAM_LEN
+        0xf0 | (cart.ram.byte(at) & 0x0f)
+    } else {
+        let banks = ram_bank_count(cart)
+        let mapped = if banks == 0 { 0 } else { bank % banks }
+        let at = mapped * RAM_BANK + (offset % RAM_BANK)
+        if at >= cart.ram.len() {
+            0xff
+        } else {
+            cart.ram.byte(at)
+        }
+    }
+}
+
+priv fn ram_write_byte(mut cart: Cartridge, bank: u64, offset: u64, value: u8) {
+    if cart.ram.len() == 0 {
+        return
+    }
+    if cart.kind is .Mbc2 {
+        let at = offset % MBC2_RAM_LEN
+        cart.ram.items.set(at, value & 0x0f)
+    } else {
+        let banks = ram_bank_count(cart)
+        if banks == 0 {
+            return
+        }
+        let mapped = bank % banks
+        let at = mapped * RAM_BANK + (offset % RAM_BANK)
+        if at < cart.ram.len() {
+            cart.ram.items.set(at, value)
+        }
+    }
+}
+
+priv fn mbc1_zero_adjust(bank: u64, multicart: bool) -> u64 {
+    if multicart {
+        if (bank & 0x0f) == 0 { bank | 1 } else { bank }
+    } else if (bank & 0x1f) == 0 {
+        bank | 1
+    } else {
+        bank
+    }
+}
+
+priv fn mbc1_rom0_bank(cart: Cartridge) -> u64 {
+    if cart.banking_mode == 0 {
+        0
+    } else if cart.kind is .Mbc1 { multicart } && multicart {
+        (cart.ram_bank.to_u64() & 0x03) << 4
+    } else {
+        (cart.ram_bank.to_u64() & 0x03) << 5
+    }
+}
+
+priv fn mbc1_romn_bank(cart: Cartridge) -> u64 {
+    let multicart = if cart.kind is .Mbc1 { multicart } { multicart } else { false }
+    let low_mask: u64 = if multicart { 0x0f } else { 0x1f }
+    let high = if multicart {
+        (cart.ram_bank.to_u64() & 0x03) << 4
+    } else {
+        (cart.ram_bank.to_u64() & 0x03) << 5
+    }
+    mbc1_zero_adjust(high | (cart.rom_bank_low.to_u64() & low_mask), multicart)
+}
+
+priv fn mbc1_ram_bank(cart: Cartridge) -> u64 {
+    if cart.banking_mode == 0 {
+        0
+    } else {
+        cart.ram_bank.to_u64() & 0x03
+    }
+}
+
+priv fn rtc_read(rtc: Rtc, reg: u8) -> u8 {
+    match reg {
+        0x08 => rtc.seconds,
+        0x09 => rtc.minutes,
+        0x0a => rtc.hours,
+        0x0b => rtc.days_low,
+        0x0c => rtc.days_high,
+        _ => 0xff
+    }
+}
+
+priv fn rtc_write(mut rtc: Rtc, reg: u8, value: u8) {
+    match reg {
+        0x08 => rtc.seconds = value & 0x3f,
+        0x09 => rtc.minutes = value & 0x3f,
+        0x0a => rtc.hours = value & 0x1f,
+        0x0b => rtc.days_low = value,
+        0x0c => rtc.days_high = value & 0xc1,
+        _ => ()
+    }
+}
+
+priv fn ram_accessible(cart: Cartridge) -> bool {
+    match cart.kind {
+        .RomOnly { ram } => ram && cart.ram.len() > 0,
+        .Mbc1 { .. } => cart.ram_enabled && cart.ram.len() > 0,
+        .Mbc2 => cart.ram_enabled,
+        .Mbc3 { .. } => cart.ram_enabled,
+        .Mbc5 { .. } => cart.ram_enabled && cart.ram.len() > 0
+    }
+}
+
+/// Read a cartridge bus address in 0x0000-0x7FFF or 0xA000-0xBFFF.
+pub fn Cartridge.read(cart: Cartridge, addr: u16) -> u8 {
+    let a = addr.to_u64()
+    if a < 0x4000 {
+        match cart.kind {
+            .RomOnly { .. } => rom_read(cart, 0, a),
+            .Mbc1 { .. } => rom_read(cart, mbc1_rom0_bank(cart), a),
+            .Mbc2 => rom_read(cart, 0, a),
+            .Mbc3 { .. } => rom_read(cart, 0, a),
+            .Mbc5 { .. } => rom_read(cart, 0, a)
+        }
+    } else if a < 0x8000 {
+        let offset = a - 0x4000
+        match cart.kind {
+            .RomOnly { .. } => rom_read(cart, 1, offset),
+            .Mbc1 { .. } => rom_read(cart, mbc1_romn_bank(cart), offset),
+            .Mbc2 => rom_read(cart, cart.rom_bank_low.to_u64(), offset),
+            .Mbc3 { .. } => rom_read(cart, cart.rom_bank_low.to_u64(), offset),
+            .Mbc5 { .. } => rom_read(cart, cart.rom_bank_low.to_u64(), offset)
+        }
+    } else if a >= 0xa000 && a < 0xc000 {
+        let offset = a - 0xa000
+        if cart.kind is .Mbc3 { rtc } && rtc && cart.rtc_mapped {
+            if ram_accessible(cart) {
+                rtc_read(cart.rtc_latched, cart.ram_bank)
+            } else {
+                0xff
+            }
+        } else if ram_accessible(cart) {
+            let bank = match cart.kind {
+                .RomOnly { .. } => 0,
+                .Mbc1 { .. } => mbc1_ram_bank(cart),
+                .Mbc2 => 0,
+                .Mbc3 { .. } => cart.ram_bank.to_u64() & 0x03,
+                .Mbc5 { rumble } => if rumble {
+                    cart.ram_bank.to_u64() & 0x07
+                } else {
+                    cart.ram_bank.to_u64() & 0x0f
+                }
+            }
+            ram_read_byte(cart, bank, offset)
+        } else {
+            0xff
+        }
+    } else {
+        0xff
+    }
+}
+
+priv fn enable_from(value: u8) -> bool {
+    (value & 0x0f) == 0x0a
+}
+
+priv fn write_mbc1(mut cart: Cartridge, addr: u64, value: u8) {
+    if addr < 0x2000 {
+        cart.ram_enabled = enable_from(value)
+    } else if addr < 0x4000 {
+        cart.rom_bank_low = value.to_u16()
+    } else if addr < 0x6000 {
+        cart.ram_bank = value & 0x03
+    } else if addr < 0x8000 {
+        cart.banking_mode = value & 0x01
+    }
+}
+
+priv fn write_mbc2(mut cart: Cartridge, addr: u64, value: u8) {
+    if addr < 0x4000 {
+        if (addr & 0x0100) == 0 {
+            cart.ram_enabled = enable_from(value)
+        } else {
+            let bank = value & 0x0f
+            cart.rom_bank_low = if bank == 0 { 1 } else { bank.to_u16() }
+        }
+    }
+}
+
+priv fn write_mbc3(mut cart: Cartridge, addr: u64, value: u8) {
+    if addr < 0x2000 {
+        cart.ram_enabled = enable_from(value)
+    } else if addr < 0x4000 {
+        let bank = value & 0x7f
+        cart.rom_bank_low = if bank == 0 { 1 } else { bank.to_u16() }
+    } else if addr < 0x6000 {
+        cart.ram_bank = value
+        cart.rtc_mapped = value >= 0x08 && value <= 0x0c
+    } else if addr < 0x8000 {
+        if value == 0x00 {
+            cart.rtc_latch_armed = true
+        } else if value == 0x01 && cart.rtc_latch_armed {
+            cart.rtc_latched = cart.rtc
+            cart.rtc_latch_armed = false
+        } else {
+            cart.rtc_latch_armed = false
+        }
+    }
+}
+
+priv fn write_mbc5(mut cart: Cartridge, addr: u64, value: u8) {
+    if addr < 0x2000 {
+        cart.ram_enabled = enable_from(value)
+    } else if addr < 0x3000 {
+        cart.rom_bank_low = (cart.rom_bank_low & 0x100) | value.to_u16()
+    } else if addr < 0x4000 {
+        cart.rom_bank_low = (cart.rom_bank_low & 0xff) | ((value.to_u16() & 1) << 8)
+    } else if addr < 0x6000 {
+        cart.ram_bank = value
+    }
+}
+
+/// Write a cartridge bus address in 0x0000-0x7FFF or 0xA000-0xBFFF.
+pub fn Cartridge.write(mut cart: Cartridge, addr: u16, value: u8) {
+    let a = addr.to_u64()
+    if a < 0x8000 {
+        match cart.kind {
+            .RomOnly { .. } => (),
+            .Mbc1 { .. } => write_mbc1(mut cart, a, value),
+            .Mbc2 => write_mbc2(mut cart, a, value),
+            .Mbc3 { .. } => write_mbc3(mut cart, a, value),
+            .Mbc5 { .. } => write_mbc5(mut cart, a, value)
+        }
+    } else if a >= 0xa000 && a < 0xc000 {
+        let offset = a - 0xa000
+        if cart.kind is .Mbc3 { rtc } && rtc && cart.rtc_mapped {
+            if ram_accessible(cart) {
+                rtc_write(mut cart.rtc, cart.ram_bank, value)
+            }
+        } else if ram_accessible(cart) {
+            let bank = match cart.kind {
+                .RomOnly { .. } => 0,
+                .Mbc1 { .. } => mbc1_ram_bank(cart),
+                .Mbc2 => 0,
+                .Mbc3 { .. } => cart.ram_bank.to_u64() & 0x03,
+                .Mbc5 { rumble } => if rumble {
+                    cart.ram_bank.to_u64() & 0x07
+                } else {
+                    cart.ram_bank.to_u64() & 0x0f
+                }
+            }
+            ram_write_byte(mut cart, bank, offset, value)
+        }
+    }
+}
+
+/// Human-readable cartridge load error.
+pub fn error_text(err: Error) -> str {
+    match err {
+        .TooShort { len } => "cartridge header is truncated ($len bytes)",
+        .BadTitle => "cartridge title is not valid UTF-8",
+        .UnsupportedCartridge { cartridge_type } => "unsupported cartridge type $cartridge_type",
+        .BadRomSize { rom_size } => "unsupported ROM size code $rom_size",
+        .BadRamSize { ram_size } => "unsupported RAM size code $ram_size",
+        .ImageTooSmall { len, expected } => "cartridge image is $len bytes, expected at least $expected",
+        .Zip(zip_err) => zip_error_text(zip_err)
+    }
+}
+
+priv fn zip_error_text(err: gb.zip.Error) -> str {
+    match err {
+        .Truncated => "zip archive is truncated",
+        .Malformed => "zip archive is malformed",
+        .UnsupportedMethod { method } => "zip compression method $method is not supported",
+        .Encrypted => "encrypted zip archives are not supported",
+        .NoRom => "zip archive contains no .gb or .gbc ROM",
+        .MultipleRoms { count } => "zip archive contains $count ROM images; expected exactly one",
+        .InflateFailed => "zip archive deflate payload could not be inflated",
+        .ChecksumMismatch => "zip archive entry failed CRC-32 verification"
     }
 }

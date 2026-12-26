@@ -1,0 +1,378 @@
+namespace gb.zip
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated
+    Malformed
+    UnsupportedMethod { method: u16 }
+    Encrypted
+    NoRom
+    MultipleRoms { count: u64 }
+    InflateFailed
+    ChecksumMismatch
+}
+
+struct Entry {
+    name: str,
+    method: u16,
+    flags: u16,
+    crc32: u32,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    local_offset: u64
+}
+
+priv fn byte_at(data: [u8], at: u64) -> u8 fails { Error } {
+    if at >= data.len() {
+        fail .Truncated
+    }
+    data[at]
+}
+
+priv fn u16_at(data: [u8], at: u64) -> u16 fails { Error } {
+    let lo = byte_at(data, at)?
+    let hi = byte_at(data, at + 1)?
+    lo.to_u16() | (hi.to_u16() << 8)
+}
+
+priv fn u32_at(data: [u8], at: u64) -> u32 fails { Error } {
+    let b0 = byte_at(data, at)?
+    let b1 = byte_at(data, at + 1)?
+    let b2 = byte_at(data, at + 2)?
+    let b3 = byte_at(data, at + 3)?
+    b0.to_u32() | (b1.to_u32() << 8) | (b2.to_u32() << 16) | (b3.to_u32() << 24)
+}
+
+priv fn slice_copy(data: [u8], from: u64, len: u64) -> Vec<u8> fails { Error } {
+    if from > data.len() || len > data.len() - from {
+        fail .Truncated
+    }
+    let out = Vec.with_capacity_u8(len)
+    for i in 0..len {
+        out.push_byte(data[from + i])
+    }
+    out
+}
+
+priv fn name_from(data: [u8], from: u64, len: u64) -> str fails { Error } {
+    let bytes = slice_copy(data, from, len)?
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => fail .Malformed
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+priv fn ends_with_rom_ext(name: str) -> bool {
+    let n = name.len()
+    if n >= 3 {
+        let a = ascii_lower_byte(name.byte(n - 3))
+        let b = ascii_lower_byte(name.byte(n - 2))
+        let c = ascii_lower_byte(name.byte(n - 1))
+        if a == '.' && b == 'g' && c == 'b' {
+            return true
+        }
+    }
+    if n >= 4 {
+        let a = ascii_lower_byte(name.byte(n - 4))
+        let b = ascii_lower_byte(name.byte(n - 3))
+        let c = ascii_lower_byte(name.byte(n - 2))
+        let d = ascii_lower_byte(name.byte(n - 1))
+        if a == '.' && b == 'g' && c == 'b' && d == 'c' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_directory(name: str) -> bool {
+    name.ends_with("/")
+}
+
+/// True when the bytes begin with a ZIP local-file or empty-archive signature.
+pub fn is_zip(data: [u8]) -> bool {
+    if data.len() < 4 {
+        return false
+    }
+    data[0] == 'P' && data[1] == 'K' && (
+        (data[2] == 3 && data[3] == 4) || (data[2] == 5 && data[3] == 6)
+    )
+}
+
+priv fn find_eocd(data: [u8]) -> u64 fails { Error } {
+    if data.len() < 22 {
+        fail .Truncated
+    }
+    let min_at = if data.len() > 22 + 65535 {
+        data.len() - 22 - 65535
+    } else {
+        0
+    }
+    loop (at: u64 = data.len() - 22) {
+        if byte_at(data, at)? == 'P' && byte_at(data, at + 1)? == 'K' && byte_at(data, at + 2)? == 5 && byte_at(data, at + 3)? == 6 {
+            let comment_len = u16_at(data, at + 20)?
+            if at + 22 + comment_len.to_u64() == data.len() {
+                break at
+            }
+        }
+        if at == min_at {
+            fail .Malformed
+        }
+        continue(at - 1)
+    }
+}
+
+priv fn parse_central(data: [u8]) -> Vec<Entry> fails { Error } {
+    let eocd = find_eocd(data)?
+    let disk = u16_at(data, eocd + 4)?
+    let cd_disk = u16_at(data, eocd + 6)?
+    let entries_disk = u16_at(data, eocd + 8)?
+    let entries_total = u16_at(data, eocd + 10)?
+    let cd_size = u32_at(data, eocd + 12)?
+    let cd_offset = u32_at(data, eocd + 16)?
+    if disk != 0 || cd_disk != 0 || entries_disk != entries_total {
+        fail .Malformed
+    }
+    if entries_total == 0xffff || cd_size == 0xffffffff || cd_offset == 0xffffffff {
+        fail .Malformed
+    }
+    let count = entries_total.to_u64()
+    let start = cd_offset.to_u64()
+    let size = cd_size.to_u64()
+    if start > data.len() || size > data.len() - start || start + size > eocd {
+        fail .Truncated
+    }
+    let entries = Vec.with_capacity<Entry>(count)
+    loop (i: u64 = 0, at: u64 = start) {
+        if i == count {
+            if at != start + size {
+                fail .Malformed
+            }
+            break entries
+        }
+        if at + 46 > start + size {
+            fail .Truncated
+        }
+        if u32_at(data, at)? != 0x02014b50 {
+            fail .Malformed
+        }
+        let flags = u16_at(data, at + 8)?
+        let method = u16_at(data, at + 10)?
+        let crc32 = u32_at(data, at + 16)?
+        let compressed_size = u32_at(data, at + 20)?.to_u64()
+        let uncompressed_size = u32_at(data, at + 24)?.to_u64()
+        let name_len = u16_at(data, at + 28)?.to_u64()
+        let extra_len = u16_at(data, at + 30)?.to_u64()
+        let comment_len = u16_at(data, at + 32)?.to_u64()
+        let local_offset = u32_at(data, at + 42)?.to_u64()
+        if compressed_size == 0xffffffff || uncompressed_size == 0xffffffff || local_offset == 0xffffffff {
+            fail .Malformed
+        }
+        let name_at = at + 46
+        let name = name_from(data, name_at, name_len)?
+        let next = name_at + name_len + extra_len + comment_len
+        if next > start + size {
+            fail .Truncated
+        }
+        entries.push(Entry {
+            name,
+            method,
+            flags,
+            crc32,
+            compressed_size,
+            uncompressed_size,
+            local_offset
+        })
+        continue(i + 1, next)
+    }
+}
+
+priv fn extract_entry(data: [u8], entry: Entry) -> Vec<u8> fails { Error } {
+    if (entry.flags & 1) != 0 {
+        fail .Encrypted
+    }
+    let local = entry.local_offset
+    if u32_at(data, local)? != 0x04034b50 {
+        fail .Malformed
+    }
+    let name_len = u16_at(data, local + 26)?.to_u64()
+    let extra_len = u16_at(data, local + 28)?.to_u64()
+    let payload_at = local + 30 + name_len + extra_len
+    let compressed = slice_copy(data, payload_at, entry.compressed_size)?
+    let plain = if entry.method == 0 {
+        if entry.compressed_size != entry.uncompressed_size {
+            fail .Malformed
+        }
+        compressed
+    } else if entry.method == 8 {
+        std.compress.deflate.inflate_raw(compressed, entry.uncompressed_size) catch {
+            std.compress.deflate.Error.Malformed => fail .InflateFailed,
+            std.compress.deflate.Error.Truncated => fail .InflateFailed,
+            std.compress.deflate.Error.OutputTooLarge => fail .InflateFailed,
+            std.compress.deflate.Error.ChecksumMismatch => fail .InflateFailed,
+            std.compress.deflate.Error.BlockLimit => fail .InflateFailed,
+            std.compress.deflate.Error.UnsupportedDictionary => fail .InflateFailed
+        }
+    } else {
+        fail .UnsupportedMethod { method: entry.method }
+    }
+    if plain.len() != entry.uncompressed_size {
+        fail .Malformed
+    }
+    if std.hash.crc32(plain) != entry.crc32 {
+        fail .ChecksumMismatch
+    }
+    plain
+}
+
+/// Extract the single `.gb` or `.gbc` image from a ZIP archive.
+pub fn extract_rom(data: [u8]) -> Vec<u8> fails { Error } {
+    let entries = parse_central(data)?
+    let roms = Vec.new<u64>()
+    for i in 0..entries.len() {
+        let entry = entries[i].clone()
+        if !is_directory(entry.name) && ends_with_rom_ext(entry.name) {
+            roms.push(i)
+        }
+    }
+    if roms.len() == 0 {
+        fail .NoRom
+    }
+    if roms.len() > 1 {
+        fail .MultipleRoms { count: roms.len() }
+    }
+    extract_entry(data, entries[roms[0]].clone())?
+}
+
+priv fn push_u16(mut out: Vec<u8>, v: u16) {
+    out.push_byte(v.to_u8())
+    out.push_byte((v >> 8).to_u8())
+}
+
+priv fn push_u32(mut out: Vec<u8>, v: u32) {
+    out.push_byte(v.to_u8())
+    out.push_byte((v >> 8).to_u8())
+    out.push_byte((v >> 16).to_u8())
+    out.push_byte((v >> 24).to_u8())
+}
+
+priv fn push_name(mut out: Vec<u8>, name: str) {
+    for i in 0..name.len() {
+        out.push_byte(name.byte(i))
+    }
+}
+
+/// Build a stored ZIP archive with the given entries. Used by unit tests.
+priv fn stored_archive(names: Vec<str>, payloads: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let offsets = Vec.new<u32>()
+    let crcs = Vec.new<u32>()
+    for i in 0..names.len() {
+        offsets.push(out.len().to_u32())
+        let payload = payloads[i].clone()
+        let crc = std.hash.crc32(payload)
+        crcs.push(crc)
+        let name = names[i].clone()
+        push_u32(mut out, 0x04034b50)
+        push_u16(mut out, 20)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u32(mut out, crc)
+        push_u32(mut out, payload.len().to_u32())
+        push_u32(mut out, payload.len().to_u32())
+        push_u16(mut out, name.len().to_u16())
+        push_u16(mut out, 0)
+        push_name(mut out, name)
+        out.push_bytes(payload)
+    }
+    let cd_offset = out.len().to_u32()
+    for i in 0..names.len() {
+        let payload = payloads[i].clone()
+        let name = names[i].clone()
+        push_u32(mut out, 0x02014b50)
+        push_u16(mut out, 20)
+        push_u16(mut out, 20)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u32(mut out, crcs[i])
+        push_u32(mut out, payload.len().to_u32())
+        push_u32(mut out, payload.len().to_u32())
+        push_u16(mut out, name.len().to_u16())
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u32(mut out, 0)
+        push_u32(mut out, offsets[i])
+        push_name(mut out, name)
+    }
+    let cd_size = out.len().to_u32() - cd_offset
+    push_u32(mut out, 0x06054b50)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u16(mut out, names.len().to_u16())
+    push_u16(mut out, names.len().to_u16())
+    push_u32(mut out, cd_size)
+    push_u32(mut out, cd_offset)
+    push_u16(mut out, 0)
+    out
+}
+
+/// Build a deflated ZIP archive with one stored-or-deflated entry. Used by unit tests.
+priv fn deflated_archive(name: str, payload: [u8]) -> Vec<u8> {
+    let compressed = std.compress.deflate.deflate(payload)
+    let crc = std.hash.crc32(payload)
+    let out = Vec.new<u8>()
+    push_u32(mut out, 0x04034b50)
+    push_u16(mut out, 20)
+    push_u16(mut out, 0)
+    push_u16(mut out, 8)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u32(mut out, crc)
+    push_u32(mut out, compressed.len().to_u32())
+    push_u32(mut out, payload.len().to_u32())
+    push_u16(mut out, name.len().to_u16())
+    push_u16(mut out, 0)
+    push_name(mut out, name)
+    out.push_bytes(compressed)
+    let cd_offset = out.len().to_u32()
+    push_u32(mut out, 0x02014b50)
+    push_u16(mut out, 20)
+    push_u16(mut out, 20)
+    push_u16(mut out, 0)
+    push_u16(mut out, 8)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u32(mut out, crc)
+    push_u32(mut out, compressed.len().to_u32())
+    push_u32(mut out, payload.len().to_u32())
+    push_u16(mut out, name.len().to_u16())
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u32(mut out, 0)
+    push_u32(mut out, 0)
+    push_name(mut out, name)
+    let cd_size = out.len().to_u32() - cd_offset
+    push_u32(mut out, 0x06054b50)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u16(mut out, 1)
+    push_u16(mut out, 1)
+    push_u32(mut out, cd_size)
+    push_u32(mut out, cd_offset)
+    push_u16(mut out, 0)
+    out
+}

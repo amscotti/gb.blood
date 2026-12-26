@@ -1,0 +1,129 @@
+namespace gb.zip
+
+fn sample_rom() -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "ZIPROM"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom.items.set(0x14f, 0x5a)
+    rom
+}
+
+fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a.byte(i) != b.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+test "zip with one ROM loads to the same bytes as the bare ROM" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("game.gb")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(rom.clone())
+    let archive = stored_archive(names, payloads)
+    let extracted = extract_rom(archive)?
+    assert same_bytes(extracted, rom)
+    let cart = gb.cartridge.load_image(archive)?
+    assert cart.header.title == "ZIPROM"
+    assert cart.read(0x014f) == 0x5a
+}
+
+test "deflated zip with one gbc ROM loads to the same bytes" {
+    let rom = sample_rom()
+    let archive = deflated_archive("game.gbc", rom)
+    let extracted = extract_rom(archive)?
+    assert same_bytes(extracted, rom)
+}
+
+test "zip with no ROM fails with a clear error" {
+    let names = Vec.new<str>()
+    names.push("readme.txt")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(std.bytes.of_str("not a rom"))
+    let archive = stored_archive(names, payloads)
+    let rejected = try {
+        extract_rom(archive)?
+        false
+    } catch {
+        Error.NoRom => true,
+        Error.Truncated => false,
+        Error.Malformed => false,
+        Error.UnsupportedMethod { .. } => false,
+        Error.Encrypted => false,
+        Error.MultipleRoms { .. } => false,
+        Error.InflateFailed => false,
+        Error.ChecksumMismatch => false
+    }
+    assert rejected
+    let load_rejected = try {
+        gb.cartridge.load_image(archive)?
+        false
+    } catch {
+        gb.cartridge.Error.Zip(zip_err) => zip_err == Error.NoRom,
+        gb.cartridge.Error.TooShort { .. } => false,
+        gb.cartridge.Error.BadTitle => false,
+        gb.cartridge.Error.UnsupportedCartridge { .. } => false,
+        gb.cartridge.Error.BadRomSize { .. } => false,
+        gb.cartridge.Error.BadRamSize { .. } => false,
+        gb.cartridge.Error.ImageTooSmall { .. } => false
+    }
+    assert load_rejected
+    assert gb.cartridge.error_text(.Zip(.NoRom)).contains("no .gb or .gbc ROM")
+}
+
+test "zip with more than one ROM fails with a clear error" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("one.gb")
+    names.push("two.gbc")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(rom.clone())
+    payloads.push(rom.clone())
+    let archive = stored_archive(names, payloads)
+    let rejected = try {
+        extract_rom(archive)?
+        false
+    } catch {
+        Error.MultipleRoms { count } => count == 2,
+        Error.Truncated => false,
+        Error.Malformed => false,
+        Error.UnsupportedMethod { .. } => false,
+        Error.Encrypted => false,
+        Error.NoRom => false,
+        Error.InflateFailed => false,
+        Error.ChecksumMismatch => false
+    }
+    assert rejected
+    assert gb.cartridge.error_text(.Zip(.MultipleRoms { count: 2 })).contains("exactly one")
+}
+
+test "empty zip fails with a clear error" {
+    let names: Vec<str> = []
+    let payloads: Vec<Vec<u8>> = []
+    let archive = stored_archive(names, payloads)
+    let rejected = try {
+        extract_rom(archive)?
+        false
+    } catch {
+        Error.NoRom => true,
+        Error.Truncated => false,
+        Error.Malformed => false,
+        Error.UnsupportedMethod { .. } => false,
+        Error.Encrypted => false,
+        Error.MultipleRoms { .. } => false,
+        Error.InflateFailed => false,
+        Error.ChecksumMismatch => false
+    }
+    assert rejected
+}

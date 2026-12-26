@@ -8,7 +8,7 @@ pub fn not_implemented_text() -> str {
     "emulator not implemented yet\n"
 }
 
-fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
+priv fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out(text)?
         0
@@ -17,12 +17,17 @@ fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
     }
 }
 
-fn write_err(text: str) -> u8 needs { std.sys.Stdio } {
+priv fn write_err(text: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(text)
     1
 }
 
-/// Phase 0 entry point: `--version` succeeds; any ROM path fails loudly.
+priv fn load_error_text(err: gb.cartridge.Error) -> str {
+    let text = gb.cartridge.error_text(err)
+    text
+}
+
+/// Phase 1 entry point: `--version` succeeds; a ROM loads, then execution fails loudly.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() == 0 {
@@ -35,15 +40,22 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     if first.starts_with("-") {
         return write_err("unknown option: $first\n")
     }
-    let rom = std.sys.Fs.read(first) catch {
+    let bytes = std.sys.Fs.read(first) catch {
         std.sys.IoError { .. } => return write_err("failed to read ROM: $first\n")
     }
-    let header = gb.cartridge.parse_header(rom) catch {
-        gb.cartridge.Error.TooShort { len } => return write_err("cartridge header is truncated ($len bytes)\n"),
-        gb.cartridge.Error.BadTitle => return write_err("cartridge title is not valid UTF-8\n")
+    let cart = gb.cartridge.load_image(bytes) catch {
+        err => {
+            let msg = load_error_text(err)
+            return write_err("$msg\n")
+        }
     }
-    if header.title.len() > 16 {
+    if cart.header.title.len() > 16 {
         return write_err("cartridge title is longer than 16 bytes\n")
     }
+    let mapped_type = cart.read(0x0147)
+    if mapped_type != cart.header.cartridge_type {
+        return write_err("cartridge bus did not map the header\n")
+    }
+    cart.write(0x0000, 0x00)
     write_err(not_implemented_text())
 }
