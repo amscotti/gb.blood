@@ -11,19 +11,20 @@ register signature. SameSuite DMA, interrupt, and PPU cases pass only
 when the framebuffer matches the oracle at the checkpoint. Earlier DMG
 CPU, cartridge, and PPU gates remain required. APU, SDL, and MCP cases
 fail loudly because those phases are not implemented.
-The Mooneye CGB `misc` gate is the CGB-E subset: `unused_hwio-C`,
-`boot_div-cgbABCDE`, `boot_hwio-C`, `boot_regs-cgb`, and
-`vblank_stat_intr-C`. `boot_div-cgb0` is omitted because Mooneye
-verifies it only on CGB revision 0 and records a fail on CGB ABCDE,
-the same revision-specific exclusion already applied to DMG revision 0
-boot tests. The oracle model is SameBoy CGB-E.
+The Mooneye CGB `misc` gate includes `boot_div-cgb0` and
+`boot_div-cgbABCDE`. Those two ROMs check different post-boot DIV
+values: Mooneye records `boot_div-cgb0` as pass on CGB revision 0
+and fail on CGB ABCDE, and records `boot_div-cgbABCDE` as pass on
+CGB ABCDE and fail on CGB 0. One skip-boot DIV cannot satisfy both.
+The oracle model is SameBoy CGB-E. This scoreboard keeps both cases
+in the manifest and reports the Fibonacci result of each.
 
-- Cases: 179
+- Cases: 180
 - Passing: 114
-- Failing: 65
+- Failing: 66
 - Phase 2 required: 86/86
 - Phase 3 required: 99/99
-- Phase 4 required: 112/112
+- Phase 4 required: 112/113
 - Known oracle exceptions (reported separately): samesuite/apu/channel_1/channel_1_sweep_restart_2, samesuite/apu/channel_4/channel_4_freq_change
 
 | Case | Suite | Tier | Model | Protocol | Status |
@@ -134,6 +135,7 @@ boot tests. The oracle model is SameBoy CGB-E.
 | `mooneye/emulator-only/mbc5/rom_64Mb` | mooneye | cartridge | dmg | fibonacci | pass |
 | `mooneye/emulator-only/mbc5/rom_8Mb` | mooneye | cartridge | dmg | fibonacci | pass |
 | `mooneye/misc/bits/unused_hwio-C` | mooneye | cgb | cgb | fibonacci | pass |
+| `mooneye/misc/boot_div-cgb0` | mooneye | cgb | cgb | fibonacci | fail |
 | `mooneye/misc/boot_div-cgbABCDE` | mooneye | cgb | cgb | fibonacci | pass |
 | `mooneye/misc/boot_hwio-C` | mooneye | cgb | cgb | fibonacci | pass |
 | `mooneye/misc/boot_regs-cgb` | mooneye | cgb | cgb | fibonacci | pass |

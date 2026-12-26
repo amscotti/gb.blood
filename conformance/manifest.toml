@@ -1202,6 +1202,17 @@ protocol = "fibonacci"
 checkpoint = 600
 
 [[cases]]
+id = "mooneye/misc/boot_div-cgb0"
+suite = "mooneye"
+path = "conformance/roms/mooneye/misc/boot_div-cgb0.gb"
+source_path = "misc/boot_div-cgb0.gb"
+sha256 = "b23832fc1719e1f4e211cbd546fecbb201d738641fc20a2271e85c5bb1d5fca9"
+model = "cgb"
+tier = "cgb"
+protocol = "fibonacci"
+checkpoint = 600
+
+[[cases]]
 id = "mooneye/misc/boot_div-cgbABCDE"
 suite = "mooneye"
 path = "conformance/roms/mooneye/misc/boot_div-cgbABCDE.gb"

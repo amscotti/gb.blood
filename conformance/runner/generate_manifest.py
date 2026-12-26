@@ -35,10 +35,9 @@ MOONEYE_EXCLUDE = {
     "acceptance/boot_regs-sgb2.gb",
 }
 
-# CGB misc tests kept for the CGB-E oracle. boot_div-cgb0 is revision-0 only
-# (Mooneye: pass CGB 0, fail CGB ABCDE), matching the DMG revision 0 exclusion.
 MOONEYE_CGB_MISC = {
     "misc/bits/unused_hwio-C.gb",
+    "misc/boot_div-cgb0.gb",
     "misc/boot_div-cgbABCDE.gb",
     "misc/boot_hwio-C.gb",
     "misc/boot_regs-cgb.gb",
