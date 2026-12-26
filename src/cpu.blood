@@ -1,0 +1,826 @@
+namespace gb.cpu
+
+priv fn zflag(f: u8) -> bool {
+    (f & 0x80) != 0
+}
+
+priv fn nflag(f: u8) -> bool {
+    (f & 0x40) != 0
+}
+
+priv fn hflag(f: u8) -> bool {
+    (f & 0x20) != 0
+}
+
+priv fn cflag(f: u8) -> bool {
+    (f & 0x10) != 0
+}
+
+priv fn pack_f(z: bool, n: bool, h: bool, c: bool) -> u8 {
+    let f: u8 = 0
+    if z {
+        f = f | 0x80
+    }
+    if n {
+        f = f | 0x40
+    }
+    if h {
+        f = f | 0x20
+    }
+    if c {
+        f = f | 0x10
+    }
+    f
+}
+
+priv fn hl(m: gb.machine.Machine) -> u16 {
+    (m.h.to_u16() << 8) | m.l.to_u16()
+}
+
+priv fn bc(m: gb.machine.Machine) -> u16 {
+    (m.b.to_u16() << 8) | m.c.to_u16()
+}
+
+priv fn de(m: gb.machine.Machine) -> u16 {
+    (m.d.to_u16() << 8) | m.e.to_u16()
+}
+
+priv fn set_hl(mut m: gb.machine.Machine, v: u16) {
+    m.h = (v >> 8).to_u8()
+    m.l = v.to_u8()
+}
+
+priv fn set_bc(mut m: gb.machine.Machine, v: u16) {
+    m.b = (v >> 8).to_u8()
+    m.c = v.to_u8()
+}
+
+priv fn set_de(mut m: gb.machine.Machine, v: u16) {
+    m.d = (v >> 8).to_u8()
+    m.e = v.to_u8()
+}
+
+priv fn get_r(m: gb.machine.Machine, r: u8) -> u8 {
+    match r {
+        0 => m.b,
+        1 => m.c,
+        2 => m.d,
+        3 => m.e,
+        4 => m.h,
+        5 => m.l,
+        7 => m.a,
+        _ => 0xff
+    }
+}
+
+priv fn set_r(mut m: gb.machine.Machine, r: u8, v: u8) {
+    match r {
+        0 => m.b = v,
+        1 => m.c = v,
+        2 => m.d = v,
+        3 => m.e = v,
+        4 => m.h = v,
+        5 => m.l = v,
+        7 => m.a = v,
+        _ => ()
+    }
+}
+
+priv fn mem_read(mut m: gb.machine.Machine, addr: u16) -> u8 {
+    let v = gb.machine.read(mut m, addr)
+    gb.machine.tick4(mut m)
+    v
+}
+
+priv fn mem_write(mut m: gb.machine.Machine, addr: u16, value: u8) {
+    gb.machine.write(mut m, addr, value)
+    gb.machine.tick4(mut m)
+}
+
+priv fn internal(mut m: gb.machine.Machine) {
+    gb.machine.tick4(mut m)
+}
+
+priv fn fetch8(mut m: gb.machine.Machine) -> u8 {
+    let v = mem_read(mut m, m.pc)
+    if gb.machine.take_halt_bug(mut m) {
+        v
+    } else {
+        m.pc = m.pc.wrapping_add(1)
+        v
+    }
+}
+
+priv fn fetch16(mut m: gb.machine.Machine) -> u16 {
+    let lo = fetch8(mut m)
+    let hi = fetch8(mut m)
+    (hi.to_u16() << 8) | lo.to_u16()
+}
+
+priv fn cond(m: gb.machine.Machine, cc: u8) -> bool {
+    match cc {
+        0 => !zflag(m.f),
+        1 => zflag(m.f),
+        2 => !cflag(m.f),
+        _ => cflag(m.f)
+    }
+}
+
+priv fn add8(mut m: gb.machine.Machine, v: u8, carry: bool) {
+    let c: u8 = if carry && cflag(m.f) { 1 } else { 0 }
+    let a = m.a
+    let sum = a.to_u16() + v.to_u16() + c.to_u16()
+    let half = (a & 0x0f) + (v & 0x0f) + c
+    m.a = sum.to_u8()
+    m.f = pack_f(m.a == 0, false, half > 0x0f, sum > 0xff)
+}
+
+priv fn sub8(mut m: gb.machine.Machine, v: u8, carry: bool, store: bool) {
+    let c: u8 = if carry && cflag(m.f) { 1 } else { 0 }
+    let a = m.a
+    let sub = v.to_u16() + c.to_u16()
+    let res = a.wrapping_sub(v).wrapping_sub(c)
+    let half = (a & 0x0f) < ((v & 0x0f) + c)
+    if store {
+        m.a = res
+    }
+    m.f = pack_f(res == 0, true, half, a.to_u16() < sub)
+}
+
+priv fn and8(mut m: gb.machine.Machine, v: u8) {
+    m.a = m.a & v
+    m.f = pack_f(m.a == 0, false, true, false)
+}
+
+priv fn xor8(mut m: gb.machine.Machine, v: u8) {
+    m.a = m.a ^ v
+    m.f = pack_f(m.a == 0, false, false, false)
+}
+
+priv fn or8(mut m: gb.machine.Machine, v: u8) {
+    m.a = m.a | v
+    m.f = pack_f(m.a == 0, false, false, false)
+}
+
+priv fn inc8(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let r = v.wrapping_add(1)
+    let c = cflag(m.f)
+    m.f = pack_f(r == 0, false, (v & 0x0f) == 0x0f, c)
+    r
+}
+
+priv fn dec8(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let r = v.wrapping_sub(1)
+    let c = cflag(m.f)
+    m.f = pack_f(r == 0, true, (v & 0x0f) == 0, c)
+    r
+}
+
+priv fn add_hl(mut m: gb.machine.Machine, v: u16) {
+    let x = hl(m)
+    let sum = x.to_u32() + v.to_u32()
+    let half = (x & 0x0fff) + (v & 0x0fff) > 0x0fff
+    let z = zflag(m.f)
+    set_hl(mut m, sum.to_u16())
+    m.f = pack_f(z, false, half, sum > 0xffff)
+}
+
+priv fn add_sp_e(mut m: gb.machine.Machine, e: u8) -> u16 {
+    let off = e.to_i8().to_i16()
+    let sp = m.sp
+    let result = if off >= 0 {
+        sp.wrapping_add(off.to_u16())
+    } else {
+        sp.wrapping_sub((-off).to_u16())
+    }
+    let e16 = e.to_u16()
+    let half = ((sp & 0x0f) + (e16 & 0x0f)) > 0x0f
+    let carry = ((sp & 0xff) + (e16 & 0xff)) > 0xff
+    m.f = pack_f(false, false, half, carry)
+    result
+}
+
+priv fn jr(mut m: gb.machine.Machine, e: u8) {
+    internal(mut m)
+    let off = e.to_i8().to_i16()
+    if off >= 0 {
+        m.pc = m.pc.wrapping_add(off.to_u16())
+    } else {
+        m.pc = m.pc.wrapping_sub((-off).to_u16())
+    }
+}
+
+priv fn push16(mut m: gb.machine.Machine, v: u16) {
+    internal(mut m)
+    m.sp = m.sp.wrapping_sub(1)
+    mem_write(mut m, m.sp, (v >> 8).to_u8())
+    m.sp = m.sp.wrapping_sub(1)
+    mem_write(mut m, m.sp, v.to_u8())
+}
+
+priv fn pop16(mut m: gb.machine.Machine) -> u16 {
+    let lo = mem_read(mut m, m.sp)
+    m.sp = m.sp.wrapping_add(1)
+    let hi = mem_read(mut m, m.sp)
+    m.sp = m.sp.wrapping_add(1)
+    (hi.to_u16() << 8) | lo.to_u16()
+}
+
+priv fn alu_a(mut m: gb.machine.Machine, op: u8, v: u8) {
+    match op {
+        0 => add8(mut m, v, false),
+        1 => add8(mut m, v, true),
+        2 => sub8(mut m, v, false, true),
+        3 => sub8(mut m, v, true, true),
+        4 => and8(mut m, v),
+        5 => xor8(mut m, v),
+        6 => or8(mut m, v),
+        _ => sub8(mut m, v, false, false)
+    }
+}
+
+priv fn rlc(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x80) != 0
+    let r = (v << 1) | if c { 1 } else { 0 }
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn rrc(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x01) != 0
+    let r = (v >> 1) | if c { 0x80 } else { 0 }
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn rl(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x80) != 0
+    let r = (v << 1) | if cflag(m.f) { 1 } else { 0 }
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn rr(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x01) != 0
+    let r = (v >> 1) | if cflag(m.f) { 0x80 } else { 0 }
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn sla(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x80) != 0
+    let r = v << 1
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn sra(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x01) != 0
+    let r = (v >> 1) | (v & 0x80)
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn srl(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let c = (v & 0x01) != 0
+    let r = v >> 1
+    m.f = pack_f(r == 0, false, false, c)
+    r
+}
+
+priv fn swap(mut m: gb.machine.Machine, v: u8) -> u8 {
+    let r = ((v & 0x0f) << 4) | (v >> 4)
+    m.f = pack_f(r == 0, false, false, false)
+    r
+}
+
+priv fn bitop(mut m: gb.machine.Machine, bit: u8, v: u8) {
+    let z = (v & (1 << bit)) == 0
+    m.f = pack_f(z, false, true, cflag(m.f))
+}
+
+priv fn cb_apply(mut m: gb.machine.Machine, op: u8, v: u8) -> u8 {
+    let x = op >> 6
+    let y = (op >> 3) & 0x07
+    if x == 0 {
+        match y {
+            0 => rlc(mut m, v),
+            1 => rrc(mut m, v),
+            2 => rl(mut m, v),
+            3 => rr(mut m, v),
+            4 => sla(mut m, v),
+            5 => sra(mut m, v),
+            6 => swap(mut m, v),
+            _ => srl(mut m, v)
+        }
+    } else if x == 1 {
+        bitop(mut m, y, v)
+        v
+    } else if x == 2 {
+        v & ~(1 << y)
+    } else {
+        v | (1 << y)
+    }
+}
+
+priv fn exec_cb(mut m: gb.machine.Machine) {
+    let op = fetch8(mut m)
+    let r = op & 0x07
+    if r == 6 {
+        let addr = hl(m)
+        let v = mem_read(mut m, addr)
+        let out = cb_apply(mut m, op, v)
+        if (op >> 6) != 1 {
+            mem_write(mut m, addr, out)
+        }
+    } else {
+        let v = get_r(m, r)
+        let out = cb_apply(mut m, op, v)
+        set_r(mut m, r, out)
+    }
+}
+
+priv fn daa(mut m: gb.machine.Machine) {
+    let a = m.a
+    let c = cflag(m.f)
+    if !nflag(m.f) {
+        if c || a > 0x99 {
+            a = a.wrapping_add(0x60)
+            c = true
+        }
+        if hflag(m.f) || (a & 0x0f) > 0x09 {
+            a = a.wrapping_add(0x06)
+        }
+    } else {
+        if c {
+            a = a.wrapping_sub(0x60)
+        }
+        if hflag(m.f) {
+            a = a.wrapping_sub(0x06)
+        }
+    }
+    m.a = a
+    m.f = pack_f(a == 0, nflag(m.f), false, c)
+}
+
+priv fn illegal(m: gb.machine.Machine, opcode: u8) -> gb.machine.Error {
+    gb.machine.Error.IllegalOpcode { pc: m.pc.wrapping_sub(1), opcode }
+}
+
+priv fn dispatch_irq(mut m: gb.machine.Machine) {
+    gb.machine.wake_halt(mut m)
+    let _ = mem_read(mut m, m.pc)
+    internal(mut m)
+    m.sp = m.sp.wrapping_sub(1)
+    mem_write(mut m, m.sp, (m.pc >> 8).to_u8())
+    let ie_sample = gb.machine.ie_reg(m)
+    let low_writes_if = m.sp == 0xff10
+    m.sp = m.sp.wrapping_sub(1)
+    let if_sample = if low_writes_if {
+        let old_if = gb.machine.if_reg(m)
+        gb.machine.write(mut m, m.sp, m.pc.to_u8())
+        gb.machine.tick4(mut m)
+        old_if
+    } else {
+        mem_write(mut m, m.sp, m.pc.to_u8())
+        gb.machine.if_reg(m)
+    }
+    let pending = ie_sample & if_sample & 0x1f
+    gb.machine.tick2(mut m)
+    gb.machine.clear_ime(mut m)
+    if pending == 0 {
+        m.pc = 0
+    } else {
+        let bit = gb.machine.irq_bit(pending)
+        gb.machine.ack_irq(mut m, bit)
+        m.pc = 0x40 + (bit.to_u16() * 8)
+    }
+    gb.machine.tick2(mut m)
+}
+
+priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Error } {
+    if opcode >= 0x40 && opcode < 0x80 {
+        if opcode == 0x76 {
+            gb.machine.enter_halt(mut m)
+            return
+        }
+        let dst = (opcode >> 3) & 0x07
+        let src = opcode & 0x07
+        let v = if src == 6 { mem_read(mut m, hl(m)) } else { get_r(m, src) }
+        if dst == 6 {
+            mem_write(mut m, hl(m), v)
+        } else {
+            set_r(mut m, dst, v)
+        }
+        return
+    }
+    if opcode >= 0x80 && opcode < 0xc0 {
+        let src = opcode & 0x07
+        let v = if src == 6 { mem_read(mut m, hl(m)) } else { get_r(m, src) }
+        alu_a(mut m, (opcode >> 3) & 0x07, v)
+        return
+    }
+    match opcode {
+        0x00 => (),
+        0x01 => set_bc(mut m, fetch16(mut m)),
+        0x02 => mem_write(mut m, bc(m), m.a),
+        0x03 => {
+            internal(mut m)
+            set_bc(mut m, bc(m).wrapping_add(1))
+        },
+        0x04 => m.b = inc8(mut m, m.b),
+        0x05 => m.b = dec8(mut m, m.b),
+        0x06 => m.b = fetch8(mut m),
+        0x07 => {
+            let c = (m.a & 0x80) != 0
+            m.a = (m.a << 1) | if c { 1 } else { 0 }
+            m.f = pack_f(false, false, false, c)
+        },
+        0x08 => {
+            let addr = fetch16(mut m)
+            mem_write(mut m, addr, m.sp.to_u8())
+            mem_write(mut m, addr.wrapping_add(1), (m.sp >> 8).to_u8())
+        },
+        0x09 => {
+            internal(mut m)
+            add_hl(mut m, bc(m))
+        },
+        0x0a => m.a = mem_read(mut m, bc(m)),
+        0x0b => {
+            internal(mut m)
+            set_bc(mut m, bc(m).wrapping_sub(1))
+        },
+        0x0c => m.c = inc8(mut m, m.c),
+        0x0d => m.c = dec8(mut m, m.c),
+        0x0e => m.c = fetch8(mut m),
+        0x0f => {
+            let c = (m.a & 0x01) != 0
+            m.a = (m.a >> 1) | if c { 0x80 } else { 0 }
+            m.f = pack_f(false, false, false, c)
+        },
+        0x10 => {
+            let _ = fetch8(mut m)
+            m.stopped = true
+        },
+        0x11 => set_de(mut m, fetch16(mut m)),
+        0x12 => mem_write(mut m, de(m), m.a),
+        0x13 => {
+            internal(mut m)
+            set_de(mut m, de(m).wrapping_add(1))
+        },
+        0x14 => m.d = inc8(mut m, m.d),
+        0x15 => m.d = dec8(mut m, m.d),
+        0x16 => m.d = fetch8(mut m),
+        0x17 => {
+            let c = (m.a & 0x80) != 0
+            m.a = (m.a << 1) | if cflag(m.f) { 1 } else { 0 }
+            m.f = pack_f(false, false, false, c)
+        },
+        0x18 => jr(mut m, fetch8(mut m)),
+        0x19 => {
+            internal(mut m)
+            add_hl(mut m, de(m))
+        },
+        0x1a => m.a = mem_read(mut m, de(m)),
+        0x1b => {
+            internal(mut m)
+            set_de(mut m, de(m).wrapping_sub(1))
+        },
+        0x1c => m.e = inc8(mut m, m.e),
+        0x1d => m.e = dec8(mut m, m.e),
+        0x1e => m.e = fetch8(mut m),
+        0x1f => {
+            let c = (m.a & 0x01) != 0
+            m.a = (m.a >> 1) | if cflag(m.f) { 0x80 } else { 0 }
+            m.f = pack_f(false, false, false, c)
+        },
+        0x20 => {
+            let e = fetch8(mut m)
+            if !zflag(m.f) {
+                jr(mut m, e)
+            }
+        },
+        0x21 => set_hl(mut m, fetch16(mut m)),
+        0x22 => {
+            mem_write(mut m, hl(m), m.a)
+            set_hl(mut m, hl(m).wrapping_add(1))
+        },
+        0x23 => {
+            internal(mut m)
+            set_hl(mut m, hl(m).wrapping_add(1))
+        },
+        0x24 => m.h = inc8(mut m, m.h),
+        0x25 => m.h = dec8(mut m, m.h),
+        0x26 => m.h = fetch8(mut m),
+        0x27 => daa(mut m),
+        0x28 => {
+            let e = fetch8(mut m)
+            if zflag(m.f) {
+                jr(mut m, e)
+            }
+        },
+        0x29 => {
+            internal(mut m)
+            add_hl(mut m, hl(m))
+        },
+        0x2a => {
+            m.a = mem_read(mut m, hl(m))
+            set_hl(mut m, hl(m).wrapping_add(1))
+        },
+        0x2b => {
+            internal(mut m)
+            set_hl(mut m, hl(m).wrapping_sub(1))
+        },
+        0x2c => m.l = inc8(mut m, m.l),
+        0x2d => m.l = dec8(mut m, m.l),
+        0x2e => m.l = fetch8(mut m),
+        0x2f => {
+            m.a = ~m.a
+            m.f = pack_f(zflag(m.f), true, true, cflag(m.f))
+        },
+        0x30 => {
+            let e = fetch8(mut m)
+            if !cflag(m.f) {
+                jr(mut m, e)
+            }
+        },
+        0x31 => m.sp = fetch16(mut m),
+        0x32 => {
+            mem_write(mut m, hl(m), m.a)
+            set_hl(mut m, hl(m).wrapping_sub(1))
+        },
+        0x33 => {
+            internal(mut m)
+            m.sp = m.sp.wrapping_add(1)
+        },
+        0x34 => {
+            let addr = hl(m)
+            let v = inc8(mut m, mem_read(mut m, addr))
+            mem_write(mut m, addr, v)
+        },
+        0x35 => {
+            let addr = hl(m)
+            let v = dec8(mut m, mem_read(mut m, addr))
+            mem_write(mut m, addr, v)
+        },
+        0x36 => mem_write(mut m, hl(m), fetch8(mut m)),
+        0x37 => m.f = pack_f(zflag(m.f), false, false, true),
+        0x38 => {
+            let e = fetch8(mut m)
+            if cflag(m.f) {
+                jr(mut m, e)
+            }
+        },
+        0x39 => {
+            internal(mut m)
+            add_hl(mut m, m.sp)
+        },
+        0x3a => {
+            m.a = mem_read(mut m, hl(m))
+            set_hl(mut m, hl(m).wrapping_sub(1))
+        },
+        0x3b => {
+            internal(mut m)
+            m.sp = m.sp.wrapping_sub(1)
+        },
+        0x3c => m.a = inc8(mut m, m.a),
+        0x3d => m.a = dec8(mut m, m.a),
+        0x3e => m.a = fetch8(mut m),
+        0x3f => m.f = pack_f(zflag(m.f), false, false, !cflag(m.f)),
+        0xc0 => {
+            internal(mut m)
+            if !zflag(m.f) {
+                m.pc = pop16(mut m)
+                internal(mut m)
+            }
+        },
+        0xc1 => set_bc(mut m, pop16(mut m)),
+        0xc2 => {
+            let addr = fetch16(mut m)
+            if !zflag(m.f) {
+                internal(mut m)
+                m.pc = addr
+            }
+        },
+        0xc3 => {
+            let addr = fetch16(mut m)
+            internal(mut m)
+            m.pc = addr
+        },
+        0xc4 => {
+            let addr = fetch16(mut m)
+            if !zflag(m.f) {
+                push16(mut m, m.pc)
+                m.pc = addr
+            }
+        },
+        0xc5 => push16(mut m, bc(m)),
+        0xc6 => add8(mut m, fetch8(mut m), false),
+        0xc7 => {
+            push16(mut m, m.pc)
+            m.pc = 0x00
+        },
+        0xc8 => {
+            internal(mut m)
+            if zflag(m.f) {
+                m.pc = pop16(mut m)
+                internal(mut m)
+            }
+        },
+        0xc9 => {
+            m.pc = pop16(mut m)
+            internal(mut m)
+        },
+        0xca => {
+            let addr = fetch16(mut m)
+            if zflag(m.f) {
+                internal(mut m)
+                m.pc = addr
+            }
+        },
+        0xcb => exec_cb(mut m),
+        0xcc => {
+            let addr = fetch16(mut m)
+            if zflag(m.f) {
+                push16(mut m, m.pc)
+                m.pc = addr
+            }
+        },
+        0xcd => {
+            let addr = fetch16(mut m)
+            push16(mut m, m.pc)
+            m.pc = addr
+        },
+        0xce => add8(mut m, fetch8(mut m), true),
+        0xcf => {
+            push16(mut m, m.pc)
+            m.pc = 0x08
+        },
+        0xd0 => {
+            internal(mut m)
+            if !cflag(m.f) {
+                m.pc = pop16(mut m)
+                internal(mut m)
+            }
+        },
+        0xd1 => set_de(mut m, pop16(mut m)),
+        0xd2 => {
+            let addr = fetch16(mut m)
+            if !cflag(m.f) {
+                internal(mut m)
+                m.pc = addr
+            }
+        },
+        0xd4 => {
+            let addr = fetch16(mut m)
+            if !cflag(m.f) {
+                push16(mut m, m.pc)
+                m.pc = addr
+            }
+        },
+        0xd5 => push16(mut m, de(m)),
+        0xd6 => sub8(mut m, fetch8(mut m), false, true),
+        0xd7 => {
+            push16(mut m, m.pc)
+            m.pc = 0x10
+        },
+        0xd8 => {
+            internal(mut m)
+            if cflag(m.f) {
+                m.pc = pop16(mut m)
+                internal(mut m)
+            }
+        },
+        0xd9 => {
+            m.pc = pop16(mut m)
+            internal(mut m)
+            m.ime = true
+        },
+        0xda => {
+            let addr = fetch16(mut m)
+            if cflag(m.f) {
+                internal(mut m)
+                m.pc = addr
+            }
+        },
+        0xdc => {
+            let addr = fetch16(mut m)
+            if cflag(m.f) {
+                push16(mut m, m.pc)
+                m.pc = addr
+            }
+        },
+        0xde => sub8(mut m, fetch8(mut m), true, true),
+        0xdf => {
+            push16(mut m, m.pc)
+            m.pc = 0x18
+        },
+        0xe0 => {
+            let n = fetch8(mut m)
+            mem_write(mut m, 0xff00 | n.to_u16(), m.a)
+        },
+        0xe1 => set_hl(mut m, pop16(mut m)),
+        0xe2 => mem_write(mut m, 0xff00 | m.c.to_u16(), m.a),
+        0xe5 => push16(mut m, hl(m)),
+        0xe6 => and8(mut m, fetch8(mut m)),
+        0xe7 => {
+            push16(mut m, m.pc)
+            m.pc = 0x20
+        },
+        0xe8 => {
+            let e = fetch8(mut m)
+            internal(mut m)
+            internal(mut m)
+            m.sp = add_sp_e(mut m, e)
+        },
+        0xe9 => m.pc = hl(m),
+        0xea => {
+            let addr = fetch16(mut m)
+            mem_write(mut m, addr, m.a)
+        },
+        0xee => xor8(mut m, fetch8(mut m)),
+        0xef => {
+            push16(mut m, m.pc)
+            m.pc = 0x28
+        },
+        0xf0 => {
+            let n = fetch8(mut m)
+            m.a = mem_read(mut m, 0xff00 | n.to_u16())
+        },
+        0xf1 => {
+            let v = pop16(mut m)
+            m.a = (v >> 8).to_u8()
+            m.f = v.to_u8() & 0xf0
+        },
+        0xf2 => m.a = mem_read(mut m, 0xff00 | m.c.to_u16()),
+        0xf3 => gb.machine.clear_ime(mut m),
+        0xf5 => push16(mut m, (m.a.to_u16() << 8) | (m.f.to_u16() & 0xf0)),
+        0xf6 => or8(mut m, fetch8(mut m)),
+        0xf7 => {
+            push16(mut m, m.pc)
+            m.pc = 0x30
+        },
+        0xf8 => {
+            let e = fetch8(mut m)
+            internal(mut m)
+            set_hl(mut m, add_sp_e(mut m, e))
+        },
+        0xf9 => {
+            internal(mut m)
+            m.sp = hl(m)
+        },
+        0xfa => {
+            let addr = fetch16(mut m)
+            m.a = mem_read(mut m, addr)
+        },
+        0xfb => gb.machine.set_ime_delay(mut m),
+        0xfe => sub8(mut m, fetch8(mut m), false, false),
+        0xff => {
+            push16(mut m, m.pc)
+            m.pc = 0x38
+        },
+        0xd3 => fail illegal(m, opcode),
+        0xdb => fail illegal(m, opcode),
+        0xdd => fail illegal(m, opcode),
+        0xe3 => fail illegal(m, opcode),
+        0xe4 => fail illegal(m, opcode),
+        0xeb => fail illegal(m, opcode),
+        0xec => fail illegal(m, opcode),
+        0xed => fail illegal(m, opcode),
+        0xf4 => fail illegal(m, opcode),
+        0xfc => fail illegal(m, opcode),
+        0xfd => fail illegal(m, opcode),
+        _ => fail illegal(m, opcode)
+    }
+}
+
+/// Execute one instruction, interrupt dispatch, or halted cycle.
+pub fn step(mut m: gb.machine.Machine) -> () fails { gb.machine.Error } {
+    gb.machine.apply_ime_delay(mut m)
+    if m.stopped {
+        gb.machine.tick4(mut m)
+        return
+    }
+    if m.halted {
+        let just = gb.machine.take_just_halted(mut m)
+        if !just {
+            gb.machine.tick2(mut m)
+        }
+        let p = gb.machine.pending(m)
+        if just {
+            gb.machine.tick4(mut m)
+        } else {
+            gb.machine.tick2(mut m)
+        }
+        if p == 0 {
+            return
+        }
+        gb.machine.wake_halt(mut m)
+    }
+    if m.ime && gb.machine.pending(m) != 0 {
+        dispatch_irq(mut m)
+        return
+    }
+    let opcode = fetch8(mut m)
+    exec(mut m, opcode)?
+}

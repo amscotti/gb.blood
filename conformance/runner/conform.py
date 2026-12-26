@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 1 scoreboard writer."""
+"""Conformance runner and Phase 2 scoreboard writer."""
 
 from __future__ import annotations
 
@@ -51,13 +51,32 @@ def run_oracle(model: str, rom: Path, frames: int, out_rgb: Path, out_json: Path
     subprocess.check_call(cmd)
 
 
-def run_gb(rom: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(GB), str(rom)],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+PHASE2_TIERS = frozenset({"cpu", "cartridge"})
+PHASE2_OPTIONAL = frozenset({"blargg/oam_bug", "blargg/interrupt_time"})
+FIBONACCI = (3, 5, 8, 13, 21, 34)
+
+
+def run_gb_headless(
+    case: dict, dump_fb: Path | None, dump_json: Path | None
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        str(GB),
+        "--headless",
+        "--model",
+        case["model"],
+        "--frames",
+        str(case["checkpoint"]),
+    ]
+    if dump_fb is not None:
+        cmd.extend(["--dump-fb", str(dump_fb)])
+    if dump_json is not None:
+        cmd.extend(["--dump-json", str(dump_json)])
+    cmd.append(str(ROOT / case["path"]))
+    return subprocess.run(cmd, text=True, capture_output=True, check=False)
+
+
+def phase2_required(case: dict) -> bool:
+    return case.get("tier") in PHASE2_TIERS and case["id"] not in PHASE2_OPTIONAL
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -132,89 +151,106 @@ def oracle_self_compare(manifest: dict) -> dict:
     return report
 
 
-def is_mapper_case(case: dict) -> bool:
-    return case.get("tier") == "cartridge" or str(case.get("id", "")).startswith(
-        "mooneye/emulator-only/"
-    )
-
-
-def gb_baseline(manifest: dict) -> dict:
-    cases = []
-    passing = 0
-    pending = 0
-    validate_manifest(manifest)
-    for case in manifest["cases"]:
-        protocol = require_protocol(case)
-        rom = ROOT / case["path"]
-        proc = run_gb(rom)
-        stderr = (proc.stderr or "") + (proc.stdout or "")
-        implemented = proc.returncode == 0
-        mapper = is_mapper_case(case)
-        if implemented:
-            raise SystemExit(
-                f"gb unexpectedly succeeded on {case['id']}; Phase 1 must not pass ROMs"
-            )
-        if mapper:
-            if "unsupported cartridge type" in stderr.lower():
-                raise SystemExit(
-                    f"mapper ROM {case['id']} failed to load as a supported cartridge:\n{stderr}"
-                )
-            if "not implemented" not in stderr.lower():
-                raise SystemExit(
-                    f"mapper ROM {case['id']} failed without a clear pending/not-implemented error:\n{stderr}"
-                )
-            status = "pending"
-            pending += 1
+def evaluate_case(case: dict, tmp: Path) -> dict:
+    protocol = require_protocol(case)
+    stem = safe_name(case["id"])
+    dump_fb = tmp / f"{stem}.gb.rgb" if protocol == "oracle-framebuffer" else None
+    dump_json = tmp / f"{stem}.gb.json" if protocol == "fibonacci" else None
+    proc = run_gb_headless(case, dump_fb, dump_json)
+    stderr = ((proc.stderr or "") + (proc.stdout or "")).strip()
+    status = "fail"
+    detail = stderr
+    if proc.returncode != 0:
+        if "not implemented" not in stderr.lower() and "illegal opcode" not in stderr.lower():
+            detail = stderr or f"gb exited {proc.returncode}"
+    elif protocol == "fibonacci":
+        state = json.loads(dump_json.read_text())
+        regs = (state["b"], state["c"], state["d"], state["e"], state["h"], state["l"])
+        if regs == FIBONACCI:
+            status = "pass"
+            detail = "fibonacci"
         else:
-            if "not implemented" not in stderr.lower():
-                raise SystemExit(
-                    f"gb failed {case['id']} without a clear not-implemented error:\n{stderr}"
-                )
-            status = "fail"
-        rec = {
-            "id": case["id"],
-            "suite": case["suite"],
-            "tier": case["tier"],
-            "model": case["model"],
-            "protocol": protocol,
-            "checkpoint": case["checkpoint"],
-            "status": status,
-            "gb_exit": proc.returncode,
-            "oracle_exception": bool(case.get("oracle_exception")),
-            "detail": stderr.strip(),
-        }
+            detail = "registers " + ",".join(str(v) for v in regs)
+    elif protocol == "oracle-framebuffer":
+        oracle_rgb = tmp / f"{stem}.oracle.rgb"
+        run_oracle(case["model"], ROOT / case["path"], case["checkpoint"], oracle_rgb, None)
+        got = dump_fb.read_bytes()
+        expect = oracle_rgb.read_bytes()
+        if got == expect:
+            status = "pass"
+            detail = "oracle framebuffer match"
+        else:
+            diffs = sum(
+                1
+                for i in range(0, min(len(got), len(expect)), 3)
+                if got[i : i + 3] != expect[i : i + 3]
+            )
+            detail = f"{diffs} differing pixels"
+    elif protocol == "reference-image":
+        detail = "reference-image comparison is a later-phase gate"
+    return {
+        "id": case["id"],
+        "suite": case["suite"],
+        "tier": case["tier"],
+        "model": case["model"],
+        "protocol": protocol,
+        "checkpoint": case["checkpoint"],
+        "status": status,
+        "gb_exit": proc.returncode,
+        "oracle_exception": bool(case.get("oracle_exception")),
+        "required": phase2_required(case),
+        "detail": detail,
+    }
+
+
+def gb_phase2(manifest: dict) -> dict:
+    validate_manifest(manifest)
+    tmp = Path(tempfile.mkdtemp(prefix="phase2-conform-"))
+    cases = []
+    for case in manifest["cases"]:
+        rec = evaluate_case(case, tmp)
         cases.append(rec)
-    exceptions = [c for c in cases if c["oracle_exception"]]
-    failing = len(cases) - passing - pending
+        print(f"{rec['status']:4} {rec['id']} {rec['detail']}", flush=True)
+    passing = sum(1 for rec in cases if rec["status"] == "pass")
+    required = [rec for rec in cases if rec["required"]]
+    required_pass = sum(1 for rec in required if rec["status"] == "pass")
+    required_fail = [rec["id"] for rec in required if rec["status"] != "pass"]
+    exceptions = [rec["id"] for rec in cases if rec["oracle_exception"]]
     scoreboard = {
-        "phase": 1,
+        "phase": 2,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
-        "pending": pending,
-        "failing": failing,
-        "oracle_exceptions": [c["id"] for c in exceptions],
+        "failing": len(cases) - passing,
+        "phase2_required": len(required),
+        "phase2_passing": required_pass,
+        "phase2_failing": required_fail,
+        "oracle_exceptions": exceptions,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-1.json"
-    md_path = REPORTS / "phase-1.md"
+    json_path = REPORTS / "phase-2.json"
+    md_path = REPORTS / "phase-2.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     lines = [
-        "# Phase 1 scoreboard",
+        "# Phase 2 scoreboard",
         "",
-        "Phase 1 loads `.gb`, `.gbc`, and `.zip` cartridges and implements ROM-only,",
-        "MBC1, MBC2, MBC3, and MBC5 through the cartridge bus. The CPU is not",
-        "implemented yet, so `gb` still exits nonzero with a clear",
-        "`emulator not implemented yet` error after a successful cartridge load.",
-        "Mooneye mapper tests are wired into the runner and remain pending until",
-        "the CPU phase. They are not counted as passes. No conformance case passes.",
+        "Phase 2 runs the SM83 CPU, timer, interrupt dispatch, OAM DMA as seen by",
+        "the CPU, and the DMG post-boot machine state on the cartridge bus.",
+        "Mooneye cases pass on the Fibonacci register signature. Blargg CPU cases",
+        "pass when the framebuffer matches the SameBoy oracle at the manifest",
+        "checkpoint. Later-phase tiers stay failing except where the Phase 2",
+        "interrupt path already satisfies a test. `blargg/oam_bug` needs the DMG",
+        "OAM corruption behavior and `blargg/interrupt_time` is a CGB ROM, so both",
+        "are recorded and are outside the Phase 2 gate.",
+        "`mooneye/acceptance/ppu/stat_irq_blocking` passes because the STAT",
+        "interrupt line already stays high until mode 3 clears it.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
-        f"- Pending: {scoreboard['pending']}",
         f"- Failing: {scoreboard['failing']}",
-        f"- Known oracle exceptions (reported separately): {', '.join(scoreboard['oracle_exceptions'])}",
+        f"- Phase 2 required: {scoreboard['phase2_passing']}/{scoreboard['phase2_required']}",
+        f"- Known oracle exceptions (reported separately): {', '.join(exceptions)}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -229,9 +265,12 @@ def gb_baseline(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 1 passing cases: {passing}; pending mapper cases: {pending}",
+        f"Phase 2 required passing: {required_pass}/{len(required)}; "
+        f"all passing: {passing}/{len(cases)}",
         flush=True,
     )
+    if required_fail:
+        raise SystemExit("Phase 2 required cases failed: " + ", ".join(required_fail))
     return scoreboard
 
 
@@ -260,7 +299,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_baseline(manifest)
+    gb_phase2(manifest)
     return 0
 
 

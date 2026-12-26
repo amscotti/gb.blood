@@ -23,25 +23,22 @@ priv fn write_err(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn load_error_text(err: gb.cartridge.Error) -> str {
-    let text = gb.cartridge.error_text(err)
-    text
+    gb.cartridge.error_text(err)
 }
 
-/// Phase 1 entry point: `--version` succeeds; a ROM loads, then execution fails loudly.
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    let args = std.os.args()
-    if args.len() == 0 {
-        return write_err("usage: gb --version | gb <rom>\n")
+priv fn parse_u64_arg(text: str) -> u64 {
+    std.num.parse_u64(text) ?? 0
+}
+
+priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, model: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if model == "cgb" {
+        return write_err("CGB mode is not implemented yet\n")
     }
-    let first = args[0].clone()
-    if first == "--version" {
-        return write_out(version_text())
+    if model != "dmg" && model != "" {
+        return write_err("unknown model: $model\n")
     }
-    if first.starts_with("-") {
-        return write_err("unknown option: $first\n")
-    }
-    let bytes = std.sys.Fs.read(first) catch {
-        std.sys.IoError { .. } => return write_err("failed to read ROM: $first\n")
+    let bytes = std.sys.Fs.read(rom_path) catch {
+        std.sys.IoError { .. } => return write_err("failed to read ROM: $rom_path\n")
     }
     let cart = gb.cartridge.load_image(bytes) catch {
         err => {
@@ -49,13 +46,100 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
             return write_err("$msg\n")
         }
     }
-    if cart.header.title.len() > 16 {
-        return write_err("cartridge title is longer than 16 bytes\n")
+    if cart.header.cgb_flag == 0xc0 {
+        return write_err("CGB mode is not implemented yet\n")
     }
-    let mapped_type = cart.read(0x0147)
-    if mapped_type != cart.header.cartridge_type {
-        return write_err("cartridge bus did not map the header\n")
+    let machine = gb.machine.boot(cart) catch {
+        err => {
+            let msg = gb.machine.error_text(err)
+            return write_err("$msg\n")
+        }
     }
-    cart.write(0x0000, 0x00)
+    let target = if frames == 0 { 600 } else { frames }
+    while machine.frames < target {
+        gb.cpu.step(mut machine) catch {
+            err => {
+                let msg = gb.machine.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+        if machine.cycles > target * 70224 * 4 + 2000000 {
+            return write_err("emulation exceeded cycle budget\n")
+        }
+    }
+    if dump_fb != "" {
+        std.sys.Fs.write(dump_fb, gb.machine.framebuffer(machine)) catch {
+            std.sys.IoError { .. } => return write_err("failed to write framebuffer\n")
+        }
+    }
+    if dump_json != "" {
+        std.sys.write_text(dump_json, gb.machine.json_state(machine)) catch {
+            std.sys.IoError { .. } => return write_err("failed to write json\n")
+        }
+    }
+    0
+}
+
+/// Phase 2 entry point: `--version` succeeds; `--headless` runs the DMG CPU.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg] [--dump-fb PATH] [--dump-json PATH] <rom>\n")
+    }
+    let first = args[0].clone()
+    if first == "--version" {
+        return write_out(version_text())
+    }
+    if first == "--mcp" {
+        return write_err("MCP server is not implemented yet\n")
+    }
+    if first == "--headless" {
+        let frames: u64 = 600
+        let dump_fb = ""
+        let dump_json = ""
+        let model = "dmg"
+        let rom = ""
+        let i: u64 = 1
+        while i < args.len() {
+            let arg = args[i].clone()
+            if arg == "--frames" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --frames value\n")
+                }
+                frames = parse_u64_arg(args[i].clone())
+            } else if arg == "--dump-fb" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --dump-fb value\n")
+                }
+                dump_fb = args[i].clone()
+            } else if arg == "--dump-json" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --dump-json value\n")
+                }
+                dump_json = args[i].clone()
+            } else if arg == "--model" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --model value\n")
+                }
+                model = args[i].clone()
+            } else if arg.starts_with("-") {
+                return write_err("unknown option: $arg\n")
+            } else {
+                rom = arg
+            }
+            i += 1
+        }
+        if rom == "" {
+            return write_err("missing ROM path\n")
+        }
+        return run_headless(rom, frames, dump_fb, dump_json, model)
+    }
+    if first.starts_with("-") {
+        return write_err("unknown option: $first\n")
+    }
     write_err(not_implemented_text())
 }
