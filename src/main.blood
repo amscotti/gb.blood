@@ -80,7 +80,7 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
     0
 }
 
-/// Phase 2 entry point: `--version` succeeds; `--headless` runs the DMG CPU.
+/// Phase 3 entry point: `--version` succeeds; `--headless` runs the DMG CPU and PPU.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() == 0 {
