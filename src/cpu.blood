@@ -460,7 +460,9 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         },
         0x10 => {
             let _ = fetch8(mut m)
-            m.stopped = true
+            if !gb.machine.try_speed_switch(mut m) {
+                m.stopped = true
+            }
         },
         0x11 => set_de(mut m, fetch16(mut m)),
         0x12 => mem_write(mut m, de(m), m.a),
