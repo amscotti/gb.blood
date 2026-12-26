@@ -17,3 +17,20 @@ Development is milestone-gated. Each phase ends with a committed scoreboard, so 
 ## Development plan
 
 The full plan, including architecture, phases, validation criteria, and definitions of done, is in [DEV_PLAN.md](DEV_PLAN.md).
+
+## Phase 0 workflow
+
+Blood 0.0.23 is pinned in `package.blood` and installed by `tools/install-blood.sh`. The `./dev` driver runs the same gates locally:
+
+```
+./dev check
+./dev lint
+./dev format
+./dev test
+./dev build
+./dev oracle
+./dev conform
+./dev conform --engine oracle
+```
+
+`gb --version` prints the version. Loading any ROM exits nonzero with `emulator not implemented yet`. The Phase 0 scoreboard is `conformance/reports/phase-0.md`.

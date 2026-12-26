@@ -1,0 +1,13 @@
+.tools/
+.blood/
+__pycache__/
+*.pyc
+/gb
+*.o
+*.a
+conformance/oracle/build/
+conformance/cache/
+conformance/roms/**
+!conformance/roms/.gitkeep
+!conformance/roms/acid2/
+!conformance/roms/acid2/**

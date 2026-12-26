@@ -1,0 +1,44 @@
+namespace gb.cartridge
+
+fn synthetic_rom() -> Vec<u8> {
+    let rom = Vec.filled(header_len(), 0u8)
+    let title = "PHASE0CART"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x143, 0x80)
+    rom.items.set(0x147, 0x01)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x02)
+    rom
+}
+
+test "synthetic cartridge header is parsed from memory" {
+    let rom = synthetic_rom()
+    let header = parse_header(rom)?
+    assert header.title == "PHASE0CART"
+    assert header.cgb_flag == 0x80
+    assert header.cartridge_type == 0x01
+    assert header.rom_size == 0x00
+    assert header.ram_size == 0x02
+}
+
+test "short cartridge image is rejected" {
+    let rom = Vec.filled(16, 0u8)
+    let rejected = try {
+        parse_header(rom)?
+        false
+    } catch {
+        Error.TooShort { len } => len == 16,
+        Error.BadTitle => false
+    }
+    assert rejected
+}
+
+test "gb version text is stable" {
+    assert gb.version_text() == "gb 0.0.0\n"
+}
+
+test "unimplemented emulator message is explicit" {
+    assert gb.not_implemented_text().contains("not implemented")
+}

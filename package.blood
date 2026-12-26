@@ -1,0 +1,8 @@
+Package {
+    name: "gb"
+    version: "0.0.0"
+    toolchain: "0.0.23"
+    entry: "gb.main"
+    caps: [.Fs, .Env, .Stdio]
+    test_caps: [.Fs, .Env, .Stdio]
+}

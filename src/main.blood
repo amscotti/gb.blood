@@ -1,0 +1,49 @@
+namespace gb
+
+pub fn version_text() -> str {
+    "gb 0.0.0\n"
+}
+
+pub fn not_implemented_text() -> str {
+    "emulator not implemented yet\n"
+}
+
+fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+    }
+}
+
+fn write_err(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    1
+}
+
+/// Phase 0 entry point: `--version` succeeds; any ROM path fails loudly.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        return write_err("usage: gb --version | gb <rom>\n")
+    }
+    let first = args[0].clone()
+    if first == "--version" {
+        return write_out(version_text())
+    }
+    if first.starts_with("-") {
+        return write_err("unknown option: $first\n")
+    }
+    let rom = std.sys.Fs.read(first) catch {
+        std.sys.IoError { .. } => return write_err("failed to read ROM: $first\n")
+    }
+    let header = gb.cartridge.parse_header(rom) catch {
+        gb.cartridge.Error.TooShort { len } => return write_err("cartridge header is truncated ($len bytes)\n"),
+        gb.cartridge.Error.BadTitle => return write_err("cartridge title is not valid UTF-8\n")
+    }
+    if header.title.len() > 16 {
+        return write_err("cartridge title is longer than 16 bytes\n")
+    }
+    write_err(not_implemented_text())
+}
