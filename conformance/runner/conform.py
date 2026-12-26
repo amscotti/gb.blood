@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 0 scoreboard writer."""
+"""Conformance runner and Phase 1 scoreboard writer."""
 
 from __future__ import annotations
 
@@ -132,9 +132,16 @@ def oracle_self_compare(manifest: dict) -> dict:
     return report
 
 
+def is_mapper_case(case: dict) -> bool:
+    return case.get("tier") == "cartridge" or str(case.get("id", "")).startswith(
+        "mooneye/emulator-only/"
+    )
+
+
 def gb_baseline(manifest: dict) -> dict:
     cases = []
     passing = 0
+    pending = 0
     validate_manifest(manifest)
     for case in manifest["cases"]:
         protocol = require_protocol(case)
@@ -142,16 +149,28 @@ def gb_baseline(manifest: dict) -> dict:
         proc = run_gb(rom)
         stderr = (proc.stderr or "") + (proc.stdout or "")
         implemented = proc.returncode == 0
-        message_ok = "not implemented" in stderr.lower()
-        status = "fail"
+        mapper = is_mapper_case(case)
         if implemented:
             raise SystemExit(
-                f"gb unexpectedly succeeded on {case['id']}; Phase 0 must not pass ROMs"
+                f"gb unexpectedly succeeded on {case['id']}; Phase 1 must not pass ROMs"
             )
-        if not message_ok:
-            raise SystemExit(
-                f"gb failed {case['id']} without a clear not-implemented error:\n{stderr}"
-            )
+        if mapper:
+            if "unsupported cartridge type" in stderr.lower():
+                raise SystemExit(
+                    f"mapper ROM {case['id']} failed to load as a supported cartridge:\n{stderr}"
+                )
+            if "not implemented" not in stderr.lower():
+                raise SystemExit(
+                    f"mapper ROM {case['id']} failed without a clear pending/not-implemented error:\n{stderr}"
+                )
+            status = "pending"
+            pending += 1
+        else:
+            if "not implemented" not in stderr.lower():
+                raise SystemExit(
+                    f"gb failed {case['id']} without a clear not-implemented error:\n{stderr}"
+                )
+            status = "fail"
         rec = {
             "id": case["id"],
             "suite": case["suite"],
@@ -166,27 +185,34 @@ def gb_baseline(manifest: dict) -> dict:
         }
         cases.append(rec)
     exceptions = [c for c in cases if c["oracle_exception"]]
+    failing = len(cases) - passing - pending
     scoreboard = {
-        "phase": 0,
+        "phase": 1,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
-        "failing": len(cases) - passing,
+        "pending": pending,
+        "failing": failing,
         "oracle_exceptions": [c["id"] for c in exceptions],
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-0.json"
-    md_path = REPORTS / "phase-0.md"
+    json_path = REPORTS / "phase-1.json"
+    md_path = REPORTS / "phase-1.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     lines = [
-        "# Phase 0 scoreboard",
+        "# Phase 1 scoreboard",
         "",
-        "The Phase 0 `gb` stub reports `--version` and exits nonzero with a clear",
-        "`emulator not implemented yet` error for every ROM. No conformance case passes.",
+        "Phase 1 loads `.gb`, `.gbc`, and `.zip` cartridges and implements ROM-only,",
+        "MBC1, MBC2, MBC3, and MBC5 through the cartridge bus. The CPU is not",
+        "implemented yet, so `gb` still exits nonzero with a clear",
+        "`emulator not implemented yet` error after a successful cartridge load.",
+        "Mooneye mapper tests are wired into the runner and remain pending until",
+        "the CPU phase. They are not counted as passes. No conformance case passes.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
+        f"- Pending: {scoreboard['pending']}",
         f"- Failing: {scoreboard['failing']}",
         f"- Known oracle exceptions (reported separately): {', '.join(scoreboard['oracle_exceptions'])}",
         "",
@@ -202,7 +228,10 @@ def gb_baseline(manifest: dict) -> dict:
     lines.append("")
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
-    print(f"Phase 0 passing cases: {passing}", flush=True)
+    print(
+        f"Phase 1 passing cases: {passing}; pending mapper cases: {pending}",
+        flush=True,
+    )
     return scoreboard
 
 
