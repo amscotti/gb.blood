@@ -179,6 +179,10 @@ test "MBC1 multicart bank wiring uses 4-bit BANK1" {
     assert cart.kind == Kind.Mbc1 { multicart: true }
     cart.write(0x2000, 0x1f)
     assert cart.read(0x4000) == 0x0f
+    cart.write(0x2000, 0x10)
+    assert cart.read(0x4000) == 0x00
+    cart.write(0x2000, 0x00)
+    assert cart.read(0x4000) == 0x01
     cart.write(0x4000, 0x01)
     cart.write(0x2000, 0x02)
     assert cart.read(0x4000) == 0x12

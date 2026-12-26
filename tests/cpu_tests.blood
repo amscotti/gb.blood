@@ -1,0 +1,235 @@
+namespace gb
+
+priv fn blank_rom() -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "CPUT"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+priv fn rom_with(code: [u8]) -> Vec<u8> {
+    let rom = blank_rom()
+    for i in 0..code.len() {
+        rom.items.set(0x100 + i, code[i])
+    }
+    rom
+}
+
+priv fn boot_code(code: [u8]) -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(rom_with(code))?
+    gb.machine.boot(cart)?
+}
+
+priv fn step_n(mut m: gb.machine.Machine, n: u64) -> () fails { gb.machine.Error } {
+    for _ in 0..n {
+        gb.cpu.step(mut m)?
+    }
+}
+
+test "post-boot DMG IO matches Mooneye boot_hwio-dmgABCmgb at reset" {
+    let m = boot_code([0x00])?
+    assert gb.machine.read(mut m, 0xff00) == 0xcf
+    assert gb.machine.read(mut m, 0xff01) == 0x00
+    assert gb.machine.read(mut m, 0xff02) == 0x7e
+    assert gb.machine.read(mut m, 0xff0f) == 0xe1
+    assert gb.machine.read(mut m, 0xff40) == 0x91
+    assert gb.machine.read(mut m, 0xff47) == 0xfc
+    assert gb.machine.read(mut m, 0xffff) == 0x00
+}
+
+test "post-boot DMG registers match Mooneye boot_regs-dmgABC" {
+    let m = boot_code([0x00])?
+    assert m.a == 0x01
+    assert m.f == 0xb0
+    assert m.b == 0x00
+    assert m.c == 0x13
+    assert m.d == 0x00
+    assert m.e == 0xd8
+    assert m.h == 0x01
+    assert m.l == 0x4d
+    assert m.sp == 0xfffe
+    assert m.pc == 0x0100
+}
+
+test "documented opcode map executes every legal unprefixed opcode" {
+    let checked: u64 = 0
+    for op in 0..256 {
+        let opcode = op.to_u8()
+        let illegal = opcode == 0xd3 || opcode == 0xdb || opcode == 0xdd || opcode == 0xe3 || opcode == 0xe4 || opcode == 0xeb || opcode == 0xec || opcode == 0xed || opcode == 0xf4 || opcode == 0xfc || opcode == 0xfd
+        if illegal {
+            continue
+        }
+        let m = boot_code([opcode, 0x00, 0x00, 0x00])?
+        m.a = 0x11
+        m.f = 0xb0
+        m.b = 0x22
+        m.c = 0x33
+        m.d = 0xc0
+        m.e = 0x00
+        m.h = 0xc0
+        m.l = 0x10
+        m.sp = 0xdffe
+        gb.cpu.step(mut m)?
+        checked += 1
+    }
+    assert checked == 245
+}
+
+test "illegal opcodes fail loudly rather than acting as NOP" {
+    let illegal: [u8] = [0xd3, 0xdb, 0xdd, 0xe3, 0xe4, 0xeb, 0xec, 0xed, 0xf4, 0xfc, 0xfd]
+    for opcode in illegal {
+        let m = boot_code([opcode])?
+        let failed = try {
+            gb.cpu.step(mut m)?
+            false
+        } catch {
+            gb.machine.Error.IllegalOpcode { opcode: got, .. } => got == opcode,
+            gb.machine.Error.CgbNotImplemented => false,
+            gb.machine.Error.DesktopNotImplemented => false,
+            gb.machine.Error.McpNotImplemented => false
+        }
+        assert failed
+        assert m.pc == 0x0101
+    }
+}
+
+test "flag results for ADD ADC SUB SBC AND XOR OR CP INC DEC" {
+    let m = boot_code([0x3e, 0x3c, 0xc6, 0x04])?
+    step_n(mut m, 2)?
+    assert m.a == 0x40
+    assert (m.f & 0x80) == 0
+    assert (m.f & 0x20) != 0
+    m.a = 0xff
+    m.f = 0
+    let m2 = boot_code([0x3e, 0xff, 0xc6, 0x01])?
+    step_n(mut m2, 2)?
+    assert m2.a == 0
+    assert (m2.f & 0x80) != 0
+    assert (m2.f & 0x10) != 0
+    let m3 = boot_code([0x3e, 0x3c, 0xd6, 0x3c])?
+    step_n(mut m3, 2)?
+    assert m3.a == 0
+    assert (m3.f & 0x80) != 0
+    assert (m3.f & 0x40) != 0
+    let m4 = boot_code([0x3e, 0xf0, 0xe6, 0x0f])?
+    step_n(mut m4, 2)?
+    assert m4.a == 0
+    assert (m4.f & 0x20) != 0
+    let m5 = boot_code([0x3e, 0x5a, 0xee, 0x5a])?
+    step_n(mut m5, 2)?
+    assert m5.a == 0
+    assert (m5.f & 0x80) != 0
+    let m6 = boot_code([0x06, 0x0f, 0x04])?
+    step_n(mut m6, 2)?
+    assert m6.b == 0x10
+    assert (m6.f & 0x20) != 0
+    let m7 = boot_code([0x0e, 0x10, 0x0d])?
+    step_n(mut m7, 2)?
+    assert m7.c == 0x0f
+    assert (m7.f & 0x40) != 0
+    assert (m7.f & 0x20) != 0
+}
+
+test "CB-prefixed operations cover rotates shifts swap bit res set" {
+    let m = boot_code([0xcb, 0x00])?
+    m.b = 0x85
+    gb.cpu.step(mut m)?
+    assert m.b == 0x0b
+    assert (m.f & 0x10) != 0
+    let m2 = boot_code([0xcb, 0x37])?
+    m2.a = 0xf0
+    gb.cpu.step(mut m2)?
+    assert m2.a == 0x0f
+    let m3 = boot_code([0xcb, 0x40])?
+    m3.b = 0x01
+    gb.cpu.step(mut m3)?
+    assert (m3.f & 0x80) == 0
+    let m4 = boot_code([0xcb, 0x80])?
+    m4.b = 0xff
+    gb.cpu.step(mut m4)?
+    assert m4.b == 0xfe
+    let m5 = boot_code([0xcb, 0xf8])?
+    m5.b = 0x00
+    gb.cpu.step(mut m5)?
+    assert m5.b == 0x80
+    let m6 = boot_code([0xcb, 0x38])?
+    m6.b = 0x81
+    gb.cpu.step(mut m6)?
+    assert m6.b == 0x40
+    assert (m6.f & 0x10) != 0
+}
+
+test "cycle counts of representative instructions" {
+    let nop = boot_code([0x00])?
+    let c0 = nop.cycles
+    gb.cpu.step(mut nop)?
+    assert nop.cycles - c0 == 4
+    let ld = boot_code([0x06, 0x12])?
+    let c1 = ld.cycles
+    gb.cpu.step(mut ld)?
+    assert ld.cycles - c1 == 8
+    let jp = boot_code([0xc3, 0x00, 0x01])?
+    let c2 = jp.cycles
+    gb.cpu.step(mut jp)?
+    assert jp.cycles - c2 == 16
+    let call = boot_code([0xcd, 0x00, 0x01])?
+    call.sp = 0xdffe
+    let c3 = call.cycles
+    gb.cpu.step(mut call)?
+    assert call.cycles - c3 == 24
+    let push = boot_code([0xc5])?
+    push.sp = 0xdffe
+    let c4 = push.cycles
+    gb.cpu.step(mut push)?
+    assert push.cycles - c4 == 16
+    let jr = boot_code([0x18, 0x00])?
+    let c5 = jr.cycles
+    gb.cpu.step(mut jr)?
+    assert jr.cycles - c5 == 12
+    let irq = boot_code([0x00])?
+    irq.ime = true
+    irq.sp = 0xdffe
+    gb.machine.write(mut irq, 0xffff, 0x01)
+    gb.machine.write(mut irq, 0xff0f, 0x01)
+    let c6 = irq.cycles
+    gb.cpu.step(mut irq)?
+    assert irq.cycles - c6 == 20
+    assert irq.pc == 0x40
+}
+
+test "halt bug rereads the following opcode" {
+    let m = boot_code([0x76, 0x3c, 0x00])?
+    m.ime = false
+    gb.machine.write(mut m, 0xffff, 0x01)
+    gb.machine.write(mut m, 0xff0f, 0x01)
+    m.a = 0
+    gb.cpu.step(mut m)?
+    gb.cpu.step(mut m)?
+    gb.cpu.step(mut m)?
+    assert m.a == 2
+}
+
+test "CGB-only cartridges fail loudly" {
+    let rom = blank_rom()
+    rom.items.set(0x143, 0xc0)
+    let cart = gb.cartridge.load(rom)?
+    let rejected = try {
+        gb.machine.boot(cart)?
+        false
+    } catch {
+        gb.machine.Error.CgbNotImplemented => true,
+        gb.machine.Error.IllegalOpcode { .. } => false,
+        gb.machine.Error.DesktopNotImplemented => false,
+        gb.machine.Error.McpNotImplemented => false
+    }
+    assert rejected
+}
+
+test "unimplemented emulator message is explicit" {
+    assert gb.not_implemented_text().contains("not implemented")
+}

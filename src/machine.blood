@@ -1,0 +1,1024 @@
+namespace gb.machine
+
+const WRAM_LEN: u64 = 0x2000
+const VRAM_LEN: u64 = 0x2000
+const OAM_LEN: u64 = 0xa0
+const HRAM_LEN: u64 = 0x7f
+const FB_LEN: u64 = 160 * 144 * 3
+const LINE_DOTS: u64 = 456
+const FRAME_LINES: u64 = 154
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    IllegalOpcode { pc: u16, opcode: u8 },
+    CgbNotImplemented,
+    DesktopNotImplemented,
+    McpNotImplemented
+}
+
+pub struct Machine {
+    pub cart: gb.cartridge.Cartridge,
+    pub a: u8,
+    pub f: u8,
+    pub b: u8,
+    pub c: u8,
+    pub d: u8,
+    pub e: u8,
+    pub h: u8,
+    pub l: u8,
+    pub sp: u16,
+    pub pc: u16,
+    pub ime: bool,
+    ime_delay: u8,
+    pub halted: bool,
+    halt_bug: bool,
+    just_halted: bool,
+    pub stopped: bool,
+    wram: Vec<u8>,
+    vram: Vec<u8>,
+    oam: Vec<u8>,
+    hram: Vec<u8>,
+    io: Vec<u8>,
+    wave: Vec<u8>,
+    ie: u8,
+    div: u16,
+    tima: u8,
+    tma: u8,
+    tac: u8,
+    tima_reload: u8,
+    tima_just_reloaded: bool,
+    serial_bits: u8,
+    serial_master_clock: bool,
+    serial_out: u8,
+    dma_src: u16,
+    dma_dest: u16,
+    dma_restarting: bool,
+    dma_last: u8,
+    ppu_dot: u64,
+    pub ly: u8,
+    lyc: u8,
+    lcdc: u8,
+    stat: u8,
+    scy: u8,
+    scx: u8,
+    wy: u8,
+    wx: u8,
+    bgp: u8,
+    obp0: u8,
+    obp1: u8,
+    window_line: u8,
+    stat_irq: bool,
+    pub frames: u64,
+    pub cycles: u64,
+    fb: Vec<u8>,
+    pub serial: Vec<u8>,
+    joyp_select: u8
+}
+
+priv fn filled(n: u64, v: u8) -> Vec<u8> {
+    Vec.filled(n, v)
+}
+
+priv fn io_init() -> Vec<u8> {
+    let io = filled(0x80, 0xff)
+    io.items.set(0x00, 0xcf)
+    io.items.set(0x01, 0x00)
+    io.items.set(0x02, 0x7e)
+    io.items.set(0x04, 0xab)
+    io.items.set(0x05, 0x00)
+    io.items.set(0x06, 0x00)
+    io.items.set(0x07, 0xf8)
+    io.items.set(0x0f, 0xe1)
+    io.items.set(0x10, 0x80)
+    io.items.set(0x11, 0xbf)
+    io.items.set(0x12, 0xf3)
+    io.items.set(0x13, 0xff)
+    io.items.set(0x14, 0xbf)
+    io.items.set(0x16, 0x3f)
+    io.items.set(0x17, 0x00)
+    io.items.set(0x18, 0xff)
+    io.items.set(0x19, 0xbf)
+    io.items.set(0x1a, 0x7f)
+    io.items.set(0x1b, 0xff)
+    io.items.set(0x1c, 0x9f)
+    io.items.set(0x1d, 0xff)
+    io.items.set(0x1e, 0xbf)
+    io.items.set(0x20, 0xff)
+    io.items.set(0x21, 0x00)
+    io.items.set(0x22, 0x00)
+    io.items.set(0x23, 0xbf)
+    io.items.set(0x24, 0x77)
+    io.items.set(0x25, 0xf3)
+    io.items.set(0x26, 0xf1)
+    io.items.set(0x40, 0x91)
+    io.items.set(0x41, 0x80)
+    io.items.set(0x42, 0x00)
+    io.items.set(0x43, 0x00)
+    io.items.set(0x44, 0x00)
+    io.items.set(0x45, 0x00)
+    io.items.set(0x46, 0xff)
+    io.items.set(0x47, 0xfc)
+    io.items.set(0x48, 0xff)
+    io.items.set(0x49, 0xff)
+    io.items.set(0x4a, 0x00)
+    io.items.set(0x4b, 0x00)
+    io
+}
+
+/// Boot a DMG machine in the documented post-boot state.
+pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
+    if cart.header.cgb_flag == 0xc0 {
+        fail .CgbNotImplemented
+    }
+    Machine {
+        cart,
+        a: 0x01,
+        f: 0xb0,
+        b: 0x00,
+        c: 0x13,
+        d: 0x00,
+        e: 0xd8,
+        h: 0x01,
+        l: 0x4d,
+        sp: 0xfffe,
+        pc: 0x0100,
+        ime: false,
+        ime_delay: 0,
+        halted: false,
+        halt_bug: false,
+        just_halted: false,
+        stopped: false,
+        wram: filled(WRAM_LEN, 0),
+        vram: filled(VRAM_LEN, 0),
+        oam: filled(OAM_LEN, 0),
+        hram: filled(HRAM_LEN, 0),
+        io: io_init(),
+        wave: filled(16, 0),
+        ie: 0,
+        div: 0xabcc,
+        tima: 0,
+        tma: 0,
+        tac: 0,
+        tima_reload: 0,
+        tima_just_reloaded: false,
+        serial_bits: 0,
+        serial_master_clock: true,
+        serial_out: 0,
+        dma_src: 0xff00,
+        dma_dest: 0xa1,
+        dma_restarting: false,
+        dma_last: 0xff,
+        ppu_dot: 0,
+        ly: 0,
+        lyc: 0,
+        lcdc: 0x91,
+        stat: 0x80,
+        scy: 0,
+        scx: 0,
+        wy: 0,
+        wx: 0,
+        bgp: 0xfc,
+        obp0: 0xff,
+        obp1: 0xff,
+        window_line: 0,
+        stat_irq: false,
+        frames: 0,
+        cycles: 0,
+        fb: filled(FB_LEN, 0xff),
+        serial: [],
+        joyp_select: 0x00
+    }
+}
+
+pub fn framebuffer(m: Machine) -> Vec<u8> {
+    m.fb.clone()
+}
+
+pub fn json_state(m: Machine) -> str {
+    let s = ""
+    s.push("{\"a\":")
+    s.push_u64(m.a.to_u64())
+    s.push(",\"f\":")
+    s.push_u64(m.f.to_u64())
+    s.push(",\"b\":")
+    s.push_u64(m.b.to_u64())
+    s.push(",\"c\":")
+    s.push_u64(m.c.to_u64())
+    s.push(",\"d\":")
+    s.push_u64(m.d.to_u64())
+    s.push(",\"e\":")
+    s.push_u64(m.e.to_u64())
+    s.push(",\"h\":")
+    s.push_u64(m.h.to_u64())
+    s.push(",\"l\":")
+    s.push_u64(m.l.to_u64())
+    s.push(",\"sp\":")
+    s.push_u64(m.sp.to_u64())
+    s.push(",\"pc\":")
+    s.push_u64(m.pc.to_u64())
+    s.push(",\"serial\":[")
+    for i in 0..m.serial.len() {
+        if i > 0 {
+            s.push(",")
+        }
+        s.push_u64(m.serial[i].to_u64())
+    }
+    s.push("]}\n")
+    s
+}
+
+pub fn fib_pass(m: Machine) -> bool {
+    m.b == 3 && m.c == 5 && m.d == 8 && m.e == 13 && m.h == 21 && m.l == 34
+}
+
+pub fn fib_fail(m: Machine) -> bool {
+    m.b == 0x42 && m.c == 0x42 && m.d == 0x42 && m.e == 0x42 && m.h == 0x42 && m.l == 0x42
+}
+
+priv fn lcd_on(m: Machine) -> bool {
+    (m.lcdc & 0x80) != 0
+}
+
+priv fn ppu_mode(m: Machine) -> u8 {
+    if !lcd_on(m) {
+        0
+    } else if m.ly >= 144 {
+        1
+    } else if m.ppu_dot < 80 {
+        2
+    } else if m.ppu_dot < 252 {
+        3
+    } else {
+        0
+    }
+}
+
+priv fn vram_blocked(m: Machine) -> bool {
+    lcd_on(m) && ppu_mode(m) == 3
+}
+
+priv fn oam_blocked(m: Machine) -> bool {
+    lcd_on(m) && (ppu_mode(m) == 2 || ppu_mode(m) == 3)
+}
+
+priv fn request_irq(mut m: Machine, bit: u8) {
+    let iff = m.io[0x0f] | (1 << bit)
+    m.io.items.set(0x0f, iff)
+}
+
+priv fn stat_update(mut m: Machine) {
+    if !lcd_on(m) {
+        m.stat_irq = false
+        return
+    }
+    let mode = ppu_mode(m)
+    let lyc_eq = m.ly == m.lyc
+    let irq = false
+    if (m.stat & 0x40) != 0 && lyc_eq {
+        irq = true
+    }
+    if (m.stat & 0x20) != 0 && mode == 2 {
+        irq = true
+    }
+    if (m.stat & 0x10) != 0 && mode == 1 {
+        irq = true
+    }
+    if (m.stat & 0x08) != 0 && mode == 0 {
+        irq = true
+    }
+    if irq && !m.stat_irq {
+        request_irq(mut m, 1)
+    }
+    m.stat_irq = irq
+}
+
+priv fn shade(pal: u8, color: u8) -> u8 {
+    let idx = (pal >> (color * 2)) & 0x03
+    match idx {
+        0 => 0xff,
+        1 => 0xaa,
+        2 => 0x55,
+        _ => 0x00
+    }
+}
+
+priv fn tile_pixel(m: Machine, tile_id: u8, y: u8, x: u8, signed_id: bool) -> u8 {
+    let base = if signed_id {
+        let sid = tile_id.to_i8().to_i16()
+        (0x1000 + sid * 16).to_u64()
+    } else {
+        tile_id.to_u64() * 16
+    }
+    let row = base + y.to_u64() * 2
+    if row + 1 >= m.vram.len() {
+        return 0
+    }
+    let lo = m.vram[row]
+    let hi = m.vram[row + 1]
+    let bit = 7 - x
+    let c0 = (lo >> bit) & 1
+    let c1 = (hi >> bit) & 1
+    c0 | (c1 << 1)
+}
+
+priv fn render_line(mut m: Machine) {
+    if m.ly >= 144 {
+        return
+    }
+    let ly = m.ly
+    let signed_id = (m.lcdc & 0x10) == 0
+    let map_base: u64 = if (m.lcdc & 0x08) != 0 { 0x1c00 } else { 0x1800 }
+    let win_map: u64 = if (m.lcdc & 0x40) != 0 { 0x1c00 } else { 0x1800 }
+    let bg_on = (m.lcdc & 0x01) != 0
+    let win_on = (m.lcdc & 0x20) != 0 && m.wy <= ly && m.wx <= 166
+    let obj_on = (m.lcdc & 0x02) != 0
+    let obj_h: u8 = if (m.lcdc & 0x04) != 0 { 16 } else { 8 }
+    for x in 0..160 {
+        let color: u8 = 0
+        if bg_on {
+            let px = m.scx.wrapping_add(x.to_u8())
+            let py = m.scy.wrapping_add(ly)
+            let tile_x = (px / 8).to_u64()
+            let tile_y = (py / 8).to_u64()
+            let map_at = map_base + tile_y * 32 + tile_x
+            let tile_id = if map_at < m.vram.len() { m.vram[map_at] } else { 0 }
+            color = tile_pixel(m, tile_id, py % 8, px % 8, signed_id)
+        }
+        if win_on && x.to_u8().wrapping_add(7) >= m.wx {
+            let wx0 = x.to_u8().wrapping_add(7).wrapping_sub(m.wx)
+            let tile_x = (wx0 / 8).to_u64()
+            let tile_y = (m.window_line / 8).to_u64()
+            let map_at = win_map + tile_y * 32 + tile_x
+            let tile_id = if map_at < m.vram.len() { m.vram[map_at] } else { 0 }
+            color = tile_pixel(m, tile_id, m.window_line % 8, wx0 % 8, signed_id)
+        }
+        let pal = m.bgp
+        if obj_on {
+            let best_x: u8 = 0xff
+            let found = false
+            let obj_color: u8 = 0
+            let obj_pal = m.obp0
+            let behind = false
+            for i in 0..40 {
+                let at = i * 4
+                let oy = m.oam[at]
+                let ox = m.oam[at + 1]
+                let tile = m.oam[at + 2]
+                let flags = m.oam[at + 3]
+                if ox == 0 || ox >= 168 {
+                    continue
+                }
+                let sy = oy.wrapping_sub(16)
+                if ly < sy || ly >= sy.wrapping_add(obj_h) {
+                    continue
+                }
+                let sx = ox.wrapping_sub(8)
+                if x.to_u8() < sx || x.to_u8() >= sx.wrapping_add(8) {
+                    continue
+                }
+                let py = ly.wrapping_sub(sy)
+                let px = x.to_u8().wrapping_sub(sx)
+                if (flags & 0x40) != 0 {
+                    py = obj_h.wrapping_sub(1).wrapping_sub(py)
+                }
+                if (flags & 0x20) != 0 {
+                    px = 7 - px
+                }
+                let tid = if obj_h == 16 { tile & 0xfe } else { tile }
+                let c = tile_pixel(m, tid, py, px, false)
+                if c == 0 {
+                    continue
+                }
+                if !found || ox < best_x {
+                    found = true
+                    best_x = ox
+                    obj_color = c
+                    obj_pal = if (flags & 0x10) != 0 { m.obp1 } else { m.obp0 }
+                    behind = (flags & 0x80) != 0
+                }
+            }
+            if found && !(behind && color != 0) {
+                color = obj_color
+                pal = obj_pal
+            }
+        }
+        let shade_v = shade(pal, color)
+        let pix = (ly.to_u64() * 160 + x) * 3
+        m.fb.items.set(pix, shade_v)
+        m.fb.items.set(pix + 1, shade_v)
+        m.fb.items.set(pix + 2, shade_v)
+    }
+    if win_on {
+        m.window_line = m.window_line.wrapping_add(1)
+    }
+}
+
+priv fn ppu_tick(mut m: Machine) {
+    if !lcd_on(m) {
+        m.ly = 0
+        m.ppu_dot = 0
+        return
+    }
+    if m.ppu_dot == 252 && m.ly < 144 {
+        render_line(mut m)
+    }
+    m.ppu_dot += 1
+    if m.ly == 144 && m.ppu_dot == 5 {
+        request_irq(mut m, 0)
+    }
+    if m.ppu_dot >= LINE_DOTS {
+        m.ppu_dot = 0
+        m.ly = m.ly.wrapping_add(1)
+        if m.ly.to_u64() >= FRAME_LINES {
+            m.ly = 0
+            m.window_line = 0
+        }
+    }
+    stat_update(mut m)
+}
+
+priv fn tima_inc(mut m: Machine) {
+    if m.tima == 0xff {
+        m.tima = 0
+        m.tima_reload = 4
+    } else {
+        m.tima = m.tima.wrapping_add(1)
+    }
+}
+
+priv fn serial_edge(mut m: Machine) {
+    m.serial_master_clock = !m.serial_master_clock
+    if !m.serial_master_clock && (m.io[0x02] & 0x81) == 0x81 {
+        let sb = m.io[0x01]
+        m.io.items.set(0x01, (sb << 1) | 1)
+        m.serial_bits = m.serial_bits.wrapping_add(1)
+        if m.serial_bits == 8 {
+            m.serial_bits = 0
+            m.io.items.set(0x02, m.io[0x02] & 0x7f)
+            m.serial.push(m.serial_out)
+            request_irq(mut m, 3)
+        }
+    }
+}
+
+priv fn tac_bit(tac: u8) -> u16 {
+    match tac & 0x03 {
+        0 => 1 << 9,
+        1 => 1 << 3,
+        2 => 1 << 5,
+        _ => 1 << 7
+    }
+}
+
+priv fn div_tick(mut m: Machine) {
+    m.tima_just_reloaded = false
+    if m.tima_reload > 0 {
+        m.tima_reload -= 1
+        if m.tima_reload == 0 {
+            m.tima = m.tma
+            request_irq(mut m, 2)
+            m.tima_just_reloaded = true
+        }
+    }
+    let old = m.div
+    m.div = m.div.wrapping_add(1)
+    if (m.tac & 0x04) != 0 {
+        let bit = tac_bit(m.tac)
+        if (old & bit) != 0 && (m.div & bit) == 0 {
+            tima_inc(mut m)
+        }
+    }
+    let serial_bit: u16 = 0x80
+    if (old & serial_bit) != 0 && (m.div & serial_bit) == 0 {
+        serial_edge(mut m)
+    }
+}
+
+priv fn dma_active(m: Machine) -> bool {
+    m.dma_dest != 0xa1
+}
+
+priv fn dma_oam_blocked(m: Machine) -> bool {
+    dma_active(m) && (m.dma_dest != 0 || m.dma_restarting)
+}
+
+priv fn dma_warmup(m: Machine) -> bool {
+    m.dma_dest == 0xff || m.dma_dest == 0
+}
+
+priv fn bus_kind(addr: u16) -> u8 {
+    let a = addr.to_u64()
+    if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
+        0
+    } else if a < 0xa000 {
+        1
+    } else {
+        2
+    }
+}
+
+priv fn dma_bus_conflict(m: Machine, addr: u16) -> bool {
+    if !dma_active(m) || dma_warmup(m) || addr >= 0xfe00 {
+        return false
+    }
+    bus_kind(addr) == bus_kind(m.dma_src)
+}
+
+priv fn dma_tick(mut m: Machine) {
+    if m.dma_dest == 0xa1 {
+        return
+    }
+    if m.dma_dest >= 0xa0 {
+        m.dma_dest += 1
+        if m.dma_dest == 0x100 {
+            m.dma_dest = 0
+        }
+        return
+    }
+    let value = dma_read(m, m.dma_src)
+    m.oam.items.set(m.dma_dest.to_u64(), value)
+    m.dma_last = value
+    m.dma_dest += 1
+    m.dma_src = m.dma_src.wrapping_add(1)
+}
+
+priv fn dma_read(m: Machine, addr: u16) -> u8 {
+    let mapped = if addr >= 0xe000 { addr & ~0x2000 } else { addr }
+    let a = mapped.to_u64()
+    if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
+        m.cart.read(mapped)
+    } else if a < 0xa000 {
+        m.vram[a - 0x8000]
+    } else if a < 0xe000 {
+        m.wram[a - 0xc000]
+    } else {
+        0xff
+    }
+}
+
+/// Advance the machine by one T-cycle.
+pub fn tick(mut m: Machine) {
+    m.cycles += 1
+    div_tick(mut m)
+    ppu_tick(mut m)
+    if (m.cycles % 4) == 0 {
+        dma_tick(mut m)
+    }
+    if (m.cycles % 70224) == 0 {
+        m.frames += 1
+    }
+}
+
+pub fn tick4(mut m: Machine) {
+    tick(mut m)
+    tick(mut m)
+    tick(mut m)
+    tick(mut m)
+}
+
+pub fn tick2(mut m: Machine) {
+    tick(mut m)
+    tick(mut m)
+}
+
+pub fn take_just_halted(mut m: Machine) -> bool {
+    if m.just_halted {
+        m.just_halted = false
+        true
+    } else {
+        false
+    }
+}
+
+priv fn wait_vram(mut m: Machine) {
+    while vram_blocked(m) {
+        tick(mut m)
+    }
+}
+
+priv fn wait_oam(mut m: Machine) {
+    while oam_blocked(m) {
+        tick(mut m)
+    }
+}
+
+priv fn joyp_read(m: Machine) -> u8 {
+    let sel = m.joyp_select
+    let low: u8 = 0x0f
+    if (sel & 0x10) == 0 {
+        low = low & 0x0f
+    }
+    if (sel & 0x20) == 0 {
+        low = low & 0x0f
+    }
+    0xc0 | sel | low
+}
+
+priv fn apu_read(m: Machine, reg: u8) -> u8 {
+    if reg == 0x26 {
+        return m.io[0x26] | 0x70
+    }
+    if reg >= 0x30 && reg <= 0x3f {
+        return m.wave[(reg - 0x30).to_u64()]
+    }
+    let raw = m.io[reg.to_u64()]
+    match reg {
+        0x10 => raw | 0x80,
+        0x11 => raw | 0x3f,
+        0x12 => raw,
+        0x13 => 0xff,
+        0x14 => raw | 0xbf,
+        0x15 => 0xff,
+        0x16 => raw | 0x3f,
+        0x17 => raw,
+        0x18 => 0xff,
+        0x19 => raw | 0xbf,
+        0x1a => raw | 0x7f,
+        0x1b => 0xff,
+        0x1c => raw | 0x9f,
+        0x1d => 0xff,
+        0x1e => raw | 0xbf,
+        0x1f => 0xff,
+        0x20 => 0xff,
+        0x21 => raw,
+        0x22 => raw,
+        0x23 => raw | 0xbf,
+        0x24 => raw,
+        0x25 => raw,
+        _ => raw | 0xff
+    }
+}
+
+priv fn stat_read(m: Machine) -> u8 {
+    let v = 0x80 | (m.stat & 0x78) | ppu_mode(m)
+    if lcd_on(m) && m.ly == m.lyc {
+        v = v | 0x04
+    }
+    v
+}
+
+/// Read a CPU-visible address, applying DMA bus restrictions.
+pub fn read(mut m: Machine, addr: u16) -> u8 {
+    let a = addr.to_u64()
+    if dma_bus_conflict(m, addr) {
+        return m.dma_last
+    }
+    if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
+        m.cart.read(addr)
+    } else if a < 0xa000 {
+        wait_vram(mut m)
+        m.vram[a - 0x8000]
+    } else if a < 0xe000 {
+        m.wram[a - 0xc000]
+    } else if a < 0xfe00 {
+        m.wram[a - 0xe000]
+    } else if a < 0xfea0 {
+        if dma_oam_blocked(m) {
+            0xff
+        } else {
+            wait_oam(mut m)
+            m.oam[a - 0xfe00]
+        }
+    } else if a < 0xff00 {
+        0x00
+    } else if a < 0xff80 {
+        read_io(m, addr)
+    } else if a < 0xffff {
+        m.hram[a - 0xff80]
+    } else {
+        m.ie
+    }
+}
+
+priv fn read_io(m: Machine, addr: u16) -> u8 {
+    let r = (addr.to_u64() & 0x7f).to_u8()
+    match r {
+        0x00 => joyp_read(m),
+        0x01 => m.io[0x01],
+        0x02 => m.io[0x02] | 0x7e,
+        0x04 => (m.div >> 8).to_u8(),
+        0x05 => if m.tima_reload > 0 { 0 } else { m.tima },
+        0x06 => m.tma,
+        0x07 => m.tac | 0xf8,
+        0x0f => m.io[0x0f] | 0xe0,
+        0x10 => apu_read(m, 0x10),
+        0x11 => apu_read(m, 0x11),
+        0x12 => apu_read(m, 0x12),
+        0x13 => apu_read(m, 0x13),
+        0x14 => apu_read(m, 0x14),
+        0x15 => apu_read(m, 0x15),
+        0x16 => apu_read(m, 0x16),
+        0x17 => apu_read(m, 0x17),
+        0x18 => apu_read(m, 0x18),
+        0x19 => apu_read(m, 0x19),
+        0x1a => apu_read(m, 0x1a),
+        0x1b => apu_read(m, 0x1b),
+        0x1c => apu_read(m, 0x1c),
+        0x1d => apu_read(m, 0x1d),
+        0x1e => apu_read(m, 0x1e),
+        0x1f => apu_read(m, 0x1f),
+        0x20 => apu_read(m, 0x20),
+        0x21 => apu_read(m, 0x21),
+        0x22 => apu_read(m, 0x22),
+        0x23 => apu_read(m, 0x23),
+        0x24 => apu_read(m, 0x24),
+        0x25 => apu_read(m, 0x25),
+        0x26 => apu_read(m, 0x26),
+        0x30 => apu_read(m, 0x30),
+        0x31 => apu_read(m, 0x31),
+        0x32 => apu_read(m, 0x32),
+        0x33 => apu_read(m, 0x33),
+        0x34 => apu_read(m, 0x34),
+        0x35 => apu_read(m, 0x35),
+        0x36 => apu_read(m, 0x36),
+        0x37 => apu_read(m, 0x37),
+        0x38 => apu_read(m, 0x38),
+        0x39 => apu_read(m, 0x39),
+        0x3a => apu_read(m, 0x3a),
+        0x3b => apu_read(m, 0x3b),
+        0x3c => apu_read(m, 0x3c),
+        0x3d => apu_read(m, 0x3d),
+        0x3e => apu_read(m, 0x3e),
+        0x3f => apu_read(m, 0x3f),
+        0x40 => m.lcdc,
+        0x41 => stat_read(m),
+        0x42 => m.scy,
+        0x43 => m.scx,
+        0x44 => if lcd_on(m) { m.ly } else { 0 },
+        0x45 => m.lyc,
+        0x46 => m.io[0x46],
+        0x47 => m.bgp,
+        0x48 => m.obp0,
+        0x49 => m.obp1,
+        0x4a => m.wy,
+        0x4b => m.wx,
+        _ => 0xff
+    }
+}
+
+/// Write a CPU-visible address, applying DMA bus restrictions.
+pub fn write(mut m: Machine, addr: u16, value: u8) {
+    let a = addr.to_u64()
+    if dma_bus_conflict(m, addr) {
+        return
+    }
+    if a < 0x8000 || (a >= 0xa000 && a < 0xc000) {
+        m.cart.write(addr, value)
+    } else if a < 0xa000 {
+        wait_vram(mut m)
+        m.vram.items.set(a - 0x8000, value)
+    } else if a < 0xe000 {
+        m.wram.items.set(a - 0xc000, value)
+    } else if a < 0xfe00 {
+        m.wram.items.set(a - 0xe000, value)
+    } else if a < 0xfea0 {
+        if dma_oam_blocked(m) {
+            ()
+        } else {
+            wait_oam(mut m)
+            m.oam.items.set(a - 0xfe00, value)
+        }
+    } else if a < 0xff00 {
+        ()
+    } else if a < 0xff80 {
+        write_io(mut m, addr, value)
+    } else if a < 0xffff {
+        m.hram.items.set(a - 0xff80, value)
+    } else {
+        m.ie = value
+    }
+}
+
+priv fn write_div(mut m: Machine) {
+    let old = m.div
+    m.div = 0
+    if (m.tac & 0x04) != 0 {
+        let bit = tac_bit(m.tac)
+        if (old & bit) != 0 {
+            tima_inc(mut m)
+        }
+    }
+    if (old & 0x80) != 0 {
+        serial_edge(mut m)
+    }
+}
+
+priv fn write_tac(mut m: Machine, value: u8) {
+    let old = m.tac
+    if (old & 0x04) != 0 {
+        let old_bit = tac_bit(old)
+        let new_bit = tac_bit(value)
+        if (m.div & old_bit) != 0 {
+            if (value & 0x04) == 0 || (m.div & new_bit) == 0 {
+                tima_inc(mut m)
+            }
+        }
+    }
+    m.tac = value & 0x07
+}
+
+priv fn write_io(mut m: Machine, addr: u16, value: u8) {
+    let r = (addr.to_u64() & 0x7f).to_u8()
+    match r {
+        0x00 => {
+            m.joyp_select = value & 0x30
+            m.io.items.set(0x00, 0xc0 | m.joyp_select | 0x0f)
+        },
+        0x01 => m.io.items.set(0x01, value),
+        0x02 => {
+            m.serial_bits = 0
+            if m.serial_master_clock {
+                serial_edge(mut m)
+            }
+            m.io.items.set(0x02, (value & 0x81) | 0x7e)
+            if (value & 0x80) != 0 {
+                m.serial_out = m.io[0x01]
+            }
+        },
+        0x04 => write_div(mut m),
+        0x05 => {
+            if !m.tima_just_reloaded {
+                m.tima = value
+                if m.tima_reload > 0 {
+                    m.tima_reload = 0
+                }
+            }
+        },
+        0x06 => {
+            m.tma = value
+            if m.tima_reload > 0 || m.tima_just_reloaded {
+                m.tima = value
+            }
+        },
+        0x07 => write_tac(mut m, value),
+        0x0f => m.io.items.set(0x0f, value & 0x1f),
+        0x10 => m.io.items.set(0x10, value),
+        0x11 => m.io.items.set(0x11, value),
+        0x12 => m.io.items.set(0x12, value),
+        0x13 => m.io.items.set(0x13, value),
+        0x14 => m.io.items.set(0x14, value),
+        0x16 => m.io.items.set(0x16, value),
+        0x17 => m.io.items.set(0x17, value),
+        0x18 => m.io.items.set(0x18, value),
+        0x19 => m.io.items.set(0x19, value),
+        0x1a => m.io.items.set(0x1a, value),
+        0x1b => m.io.items.set(0x1b, value),
+        0x1c => m.io.items.set(0x1c, value),
+        0x1d => m.io.items.set(0x1d, value),
+        0x1e => m.io.items.set(0x1e, value),
+        0x20 => m.io.items.set(0x20, value),
+        0x21 => m.io.items.set(0x21, value),
+        0x22 => m.io.items.set(0x22, value),
+        0x23 => m.io.items.set(0x23, value),
+        0x24 => m.io.items.set(0x24, value),
+        0x25 => m.io.items.set(0x25, value),
+        0x26 => {
+            if (value & 0x80) == 0 {
+                m.io.items.set(0x26, 0x00)
+            } else {
+                m.io.items.set(0x26, 0xf1)
+            }
+        },
+        0x30 => m.wave.items.set(0, value),
+        0x31 => m.wave.items.set(1, value),
+        0x32 => m.wave.items.set(2, value),
+        0x33 => m.wave.items.set(3, value),
+        0x34 => m.wave.items.set(4, value),
+        0x35 => m.wave.items.set(5, value),
+        0x36 => m.wave.items.set(6, value),
+        0x37 => m.wave.items.set(7, value),
+        0x38 => m.wave.items.set(8, value),
+        0x39 => m.wave.items.set(9, value),
+        0x3a => m.wave.items.set(10, value),
+        0x3b => m.wave.items.set(11, value),
+        0x3c => m.wave.items.set(12, value),
+        0x3d => m.wave.items.set(13, value),
+        0x3e => m.wave.items.set(14, value),
+        0x3f => m.wave.items.set(15, value),
+        0x40 => {
+            let was = lcd_on(m)
+            m.lcdc = value
+            if was && !lcd_on(m) {
+                m.ly = 0
+                m.ppu_dot = 0
+                m.window_line = 0
+            }
+            if !was && lcd_on(m) {
+                m.ly = 0
+                m.ppu_dot = 0
+                m.window_line = 0
+            }
+            stat_update(mut m)
+        },
+        0x41 => {
+            m.stat = value & 0x78
+            stat_update(mut m)
+        },
+        0x42 => m.scy = value,
+        0x43 => m.scx = value,
+        0x45 => {
+            m.lyc = value
+            stat_update(mut m)
+        },
+        0x46 => {
+            m.io.items.set(0x46, value)
+            m.dma_restarting = m.dma_dest != 0xa1 && m.dma_dest != 0xa0
+            m.dma_src = value.to_u16() << 8
+            m.dma_dest = 0xff
+        },
+        0x47 => m.bgp = value,
+        0x48 => m.obp0 = value,
+        0x49 => m.obp1 = value,
+        0x4a => m.wy = value,
+        0x4b => m.wx = value,
+        _ => ()
+    }
+}
+
+pub fn pending(m: Machine) -> u8 {
+    m.ie & m.io[0x0f] & 0x1f
+}
+
+pub fn ie_reg(m: Machine) -> u8 {
+    m.ie
+}
+
+pub fn if_reg(m: Machine) -> u8 {
+    m.io[0x0f]
+}
+
+pub fn irq_bit(pending: u8) -> u8 {
+    if (pending & 0x01) != 0 {
+        0
+    } else if (pending & 0x02) != 0 {
+        1
+    } else if (pending & 0x04) != 0 {
+        2
+    } else if (pending & 0x08) != 0 {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn ack_irq(mut m: Machine, bit: u8) {
+    m.io.items.set(0x0f, m.io[0x0f] & ~(1 << bit))
+}
+
+pub fn set_ime_delay(mut m: Machine) {
+    if !m.ime && m.ime_delay == 0 {
+        m.ime_delay = 2
+    }
+}
+
+pub fn apply_ime_delay(mut m: Machine) {
+    if m.ime_delay > 0 {
+        m.ime_delay -= 1
+        if m.ime_delay == 0 {
+            m.ime = true
+        }
+    }
+}
+
+pub fn clear_ime(mut m: Machine) {
+    m.ime = false
+    m.ime_delay = 0
+}
+
+pub fn take_halt_bug(mut m: Machine) -> bool {
+    if m.halt_bug {
+        m.halt_bug = false
+        true
+    } else {
+        false
+    }
+}
+
+pub fn enter_halt(mut m: Machine) {
+    let p = pending(m)
+    if p != 0 && !m.ime {
+        m.halt_bug = true
+        m.halted = false
+        m.just_halted = false
+    } else if p != 0 && m.ime {
+        m.halted = false
+        m.just_halted = false
+    } else {
+        m.halted = true
+        m.just_halted = true
+    }
+}
+
+pub fn wake_halt(mut m: Machine) {
+    m.halted = false
+    m.just_halted = false
+}
+
+pub fn error_text(err: Error) -> str {
+    match err {
+        .IllegalOpcode { pc, opcode } => "illegal opcode $opcode at $pc",
+        .CgbNotImplemented => "CGB mode is not implemented yet",
+        .DesktopNotImplemented => "desktop front end is not implemented yet",
+        .McpNotImplemented => "MCP server is not implemented yet"
+    }
+}
