@@ -36,6 +36,7 @@ need_toolchain() {
             ;;
     esac
     need_sdl
+    blood pkg fetch
 }
 
 cmd=${1:-}

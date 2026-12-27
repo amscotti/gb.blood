@@ -402,6 +402,10 @@ pub fn audio_bytes(a: Apu) -> Vec<u8> {
     a.audio.clone()
 }
 
+pub fn audio_len(a: Apu) -> u64 {
+    a.audio.len()
+}
+
 /// Bound for the desktop drain queue: 250 ms of 48 kHz stereo s16.
 pub fn live_bound() -> u64 {
     48000 * 4 / 4
@@ -1543,8 +1547,17 @@ priv fn get_noise(mut r: gb.codec.Reader) -> Noise fails { gb.codec.Error } {
     }
 }
 
-/// Encode the full APU state.
+/// Encode the full APU state, including the capture buffer used by save states.
 pub fn encode(a: Apu, mut out: Vec<u8>) {
+    encode_with_audio(a, mut out, true)
+}
+
+/// Encode APU registers for rewind. The live capture buffer stays on the machine.
+pub fn encode_rewind(a: Apu, mut out: Vec<u8>) {
+    encode_with_audio(a, mut out, false)
+}
+
+priv fn encode_with_audio(a: Apu, mut out: Vec<u8>, include_audio: bool) {
     gb.codec.put_bool(mut out, a.enabled)
     gb.codec.put_bool(mut out, a.cgb)
     gb.codec.put_u8(mut out, a.nr10)
@@ -1592,7 +1605,18 @@ pub fn encode(a: Apu, mut out: Vec<u8>) {
     gb.codec.put_u8(mut out, a.pending_env)
     gb.codec.put_u64(mut out, a.sample_acc)
     gb.codec.put_bool(mut out, a.capture)
-    gb.codec.put_vec(mut out, a.audio)
+    if include_audio {
+        gb.codec.put_vec(mut out, a.audio)
+    } else {
+        let empty: Vec<u8> = []
+        gb.codec.put_vec(mut out, empty)
+    }
+}
+
+/// Reattach a capture buffer after a rewind restore that omitted it.
+pub fn restore_capture(mut a: Apu, on: bool, move audio: Vec<u8>) {
+    a.capture = on
+    a.audio = audio
 }
 
 /// Decode the full APU state.

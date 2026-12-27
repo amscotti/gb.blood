@@ -124,7 +124,7 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         if machine.cycles > target * 70224 * 8 + 2000000 {
             return write_err("emulation exceeded cycle budget\n")
         }
-        if gb.machine.audio_capturing(machine) && gb.machine.audio_bytes(machine).len() > 48000 * 4 * 120 {
+        if gb.machine.audio_capturing(machine) && gb.machine.audio_len(machine) > 48000 * 4 * 120 {
             return write_err("audio capture exceeded its bound\n")
         }
     }
@@ -173,7 +173,7 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         probe.push(",\"rewind_cap\":")
         probe.push_u64(gb.rewind.capacity(rewind))
         probe.push(",\"audio_len\":")
-        probe.push_u64(gb.machine.audio_bytes(machine).len())
+        probe.push_u64(gb.machine.audio_len(machine))
         probe.push(",\"audio_live\":")
         probe.push_u64(gb.machine.audio_live_len(machine))
         probe.push(",\"audio_live_bound\":")

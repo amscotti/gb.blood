@@ -6,7 +6,7 @@ gb.blood is a Game Boy and Game Boy Color emulator written in Blood 0.0.23. It s
 
 ## Build
 
-Blood 0.0.23 is pinned in `package.blood`. `./dev` installs that toolchain from the verified release archives, builds SDL 3.4.22, and runs every gate the same way locally:
+Blood 0.0.23 is pinned in `package.blood`. `./dev` installs that toolchain from the verified release archives, fetches the locked Blood packages (`jsonrpc`, `mcp`, and `mcp.stdio`) into the package cache, builds SDL 3.4.22, and runs every gate the same way locally:
 
 ```
 ./dev check

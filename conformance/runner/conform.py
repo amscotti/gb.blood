@@ -1114,22 +1114,13 @@ def determinism_gate(tmp: Path) -> dict:
     return {"framebuffer_bytes": len(runs[0][0]), "audio_bytes": len(runs[0][1]), "identical": True}
 
 
-def memory_stability_gate(tmp: Path) -> dict:
-    src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
-    rom = isolated_rom(src, tmp, "phase8-memory")
-    probe = tmp / "phase8-memory.json"
+AUDIO_CAPTURE_BOUND = 48000 * 4 * 120
+MEMORY_GROWTH_LIMIT_KB = 32768
+
+
+def sample_headless_rss(args: list[str]) -> tuple[list[int], subprocess.CompletedProcess[str]]:
     proc = subprocess.Popen(
-        [
-            str(GB),
-            "--headless",
-            "--model",
-            "dmg",
-            "--frames",
-            "2400",
-            "--probe",
-            str(probe),
-            str(rom),
-        ],
+        [str(GB), "--headless", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -1142,35 +1133,110 @@ def memory_stability_gate(tmp: Path) -> dict:
             break
         time.sleep(0.05)
     stdout, stderr = proc.communicate()
-    if proc.returncode != 0:
-        raise SystemExit("phase 8 memory run failed: " + ((stderr or "") + (stdout or "")).strip())
+    finished = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    return samples, finished
+
+
+def rss_growth(samples: list[int]) -> tuple[int, int, int]:
     if len(samples) < 8:
         raise SystemExit("phase 8 memory run produced too few RSS samples")
     warmup = samples[len(samples) // 4]
     later = samples[len(samples) // 4 :]
     peak = max(later)
-    growth = peak - warmup
-    if growth > 8192:
-        raise SystemExit(f"phase 8 resident memory grew by {growth} KiB after warmup")
+    return warmup, peak, peak - warmup
+
+
+def memory_stability_gate(tmp: Path) -> dict:
+    src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
+    rom = isolated_rom(src, tmp, "phase8-memory")
+    probe = tmp / "phase8-memory.json"
+    audio_probe = tmp / "phase8-memory-audio.json"
+    audio_path = tmp / "phase8-memory.raw"
+    idle_samples, idle_proc = sample_headless_rss(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "2400",
+            "--probe",
+            str(probe),
+            str(rom),
+        ]
+    )
+    if idle_proc.returncode != 0:
+        raise SystemExit(
+            "phase 8 memory run failed: " + ((idle_proc.stderr or "") + (idle_proc.stdout or "")).strip()
+        )
+    idle_warmup, idle_peak, idle_growth = rss_growth(idle_samples)
+    if idle_growth > 8192:
+        raise SystemExit(f"phase 8 resident memory grew by {idle_growth} KiB after warmup")
     info = json.loads(probe.read_text())
     if int(info["rewind_len"]) > int(info["rewind_cap"]):
         raise SystemExit("phase 8 rewind buffer exceeded its bound")
     if int(info["audio_live"]) > int(info["audio_live_bound"]):
         raise SystemExit("phase 8 audio queue exceeded its bound")
+
+    audio_samples, audio_proc = sample_headless_rss(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "2400",
+            "--dump-audio",
+            str(audio_path),
+            "--probe",
+            str(audio_probe),
+            str(rom),
+        ]
+    )
+    if audio_proc.returncode != 0:
+        raise SystemExit(
+            "phase 8 audio memory run failed: "
+            + ((audio_proc.stderr or "") + (audio_proc.stdout or "")).strip()
+        )
+    audio_warmup, audio_peak, audio_growth = rss_growth(audio_samples)
+    if audio_growth > MEMORY_GROWTH_LIMIT_KB:
+        raise SystemExit(
+            f"phase 8 audio-capture resident memory grew by {audio_growth} KiB after warmup"
+        )
+    if not audio_path.is_file() or audio_path.stat().st_size == 0:
+        raise SystemExit("phase 8 audio memory run wrote no capture")
+    audio_info = json.loads(audio_probe.read_text())
+    if int(audio_info["rewind_len"]) > int(audio_info["rewind_cap"]):
+        raise SystemExit("phase 8 audio rewind buffer exceeded its bound")
+    if int(audio_info["audio_len"]) <= 0:
+        raise SystemExit("phase 8 audio memory run captured no PCM")
+    if int(audio_info["audio_len"]) > AUDIO_CAPTURE_BOUND:
+        raise SystemExit("phase 8 audio capture exceeded its bound")
+    if int(audio_info["audio_live"]) > int(audio_info["audio_live_bound"]):
+        raise SystemExit("phase 8 audio queue exceeded its bound")
     print(
-        f"phase 8 memory: RSS warmup {warmup} KiB, peak {peak} KiB, growth {growth} KiB; "
+        f"phase 8 memory: RSS warmup {idle_warmup} KiB, peak {idle_peak} KiB, growth {idle_growth} KiB; "
         f"rewind {info['rewind_len']}/{info['rewind_cap']}",
         flush=True,
     )
+    print(
+        f"phase 8 audio memory: RSS warmup {audio_warmup} KiB, peak {audio_peak} KiB, "
+        f"growth {audio_growth} KiB; capture {audio_info['audio_len']} bytes; "
+        f"rewind {audio_info['rewind_len']}/{audio_info['rewind_cap']}",
+        flush=True,
+    )
     return {
-        "samples": len(samples),
-        "rss_warmup_kb": warmup,
-        "rss_peak_kb": peak,
-        "rss_growth_kb": growth,
+        "samples": len(idle_samples),
+        "rss_warmup_kb": idle_warmup,
+        "rss_peak_kb": idle_peak,
+        "rss_growth_kb": idle_growth,
         "rewind_len": info["rewind_len"],
         "rewind_cap": info["rewind_cap"],
         "audio_live": info["audio_live"],
         "audio_live_bound": info["audio_live_bound"],
+        "audio_samples": len(audio_samples),
+        "audio_rss_warmup_kb": audio_warmup,
+        "audio_rss_peak_kb": audio_peak,
+        "audio_rss_growth_kb": audio_growth,
+        "audio_len": audio_info["audio_len"],
+        "audio_rewind_len": audio_info["rewind_len"],
+        "audio_rewind_cap": audio_info["rewind_cap"],
     }
 
 
@@ -1282,6 +1348,7 @@ def gb_phase8(manifest: dict) -> dict:
         "- MCP acid2: dmg-acid2 and cgb-acid2 match the reference images",
         "- Determinism: identical framebuffers and audio across repeated headless runs",
         f"- Memory: RSS growth {memory['rss_growth_kb']} KiB after warmup; rewind {memory['rewind_len']}/{memory['rewind_cap']}",
+        f"- Audio memory: RSS growth {memory['audio_rss_growth_kb']} KiB after warmup; capture {memory['audio_len']} bytes; rewind {memory['audio_rewind_len']}/{memory['audio_rewind_cap']}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",

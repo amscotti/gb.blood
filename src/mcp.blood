@@ -196,7 +196,7 @@ priv fn step_frames(mut host: Host, frames: u64) -> () fails { Fail } {
             put_machine(mut host, move machine)
             fail fail_msg("emulation exceeded cycle budget")
         }
-        if gb.machine.audio_capturing(machine) && gb.machine.audio_bytes(machine).len() > AUDIO_CAPTURE_BOUND {
+        if gb.machine.audio_capturing(machine) && gb.machine.audio_len(machine) > AUDIO_CAPTURE_BOUND {
             put_machine(mut host, move machine)
             fail fail_msg("audio capture exceeded its bound")
         }

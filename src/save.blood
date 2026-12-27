@@ -93,8 +93,7 @@ pub fn load_battery_file(mut cart: gb.cartridge.Cartridge, path: str) -> bool ne
     true
 }
 
-/// Encode a versioned `.bgb` save state.
-pub fn encode_state(m: gb.machine.Machine) -> Vec<u8> {
+priv fn wrap_state(m: gb.machine.Machine, payload: Vec<u8>) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_byte(BGB_MAGIC_0)
     out.push_byte(BGB_MAGIC_1)
@@ -102,10 +101,19 @@ pub fn encode_state(m: gb.machine.Machine) -> Vec<u8> {
     out.push_byte(BGB_MAGIC_3)
     out.push_u32_le(BGB_VERSION)
     out.push_byte(if m.hw_cgb { 1 } else { 0 })
-    let payload = gb.machine.encode_state(m)
     out.push_u32_le(payload.len().to_u32())
     out.push_bytes(payload.view_of())
     out
+}
+
+/// Encode a versioned `.bgb` save state.
+pub fn encode_state(m: gb.machine.Machine) -> Vec<u8> {
+    wrap_state(m, gb.machine.encode_state(m))
+}
+
+/// Encode a rewind snapshot that does not clone the growing capture buffer.
+pub fn encode_rewind_state(m: gb.machine.Machine) -> Vec<u8> {
+    wrap_state(m, gb.machine.encode_rewind_state(m))
 }
 
 /// Decode a versioned `.bgb` save state onto a loaded machine.

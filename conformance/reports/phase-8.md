@@ -29,6 +29,7 @@ the SameBoy oracle. `boot_div-cgb0` stays excluded.
 - MCP acid2: dmg-acid2 and cgb-acid2 match the reference images
 - Determinism: identical framebuffers and audio across repeated headless runs
 - Memory: RSS growth 0 KiB after warmup; rewind 120/120
+- Audio memory: RSS growth 5648 KiB after warmup; capture 7715036 bytes; rewind 120/120
 
 | Case | Suite | Tier | Model | Protocol | Status |
 | --- | --- | --- | --- | --- | --- |

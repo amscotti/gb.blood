@@ -130,14 +130,21 @@
     "identical": true
   },
   "memory": {
-    "samples": 124,
+    "samples": 126,
     "rss_warmup_kb": 13792,
     "rss_peak_kb": 13792,
     "rss_growth_kb": 0,
     "rewind_len": 120,
     "rewind_cap": 120,
     "audio_live": 0,
-    "audio_live_bound": 48000
+    "audio_live_bound": 48000,
+    "audio_samples": 121,
+    "audio_rss_warmup_kb": 16192,
+    "audio_rss_peak_kb": 21840,
+    "audio_rss_growth_kb": 5648,
+    "audio_len": 7715036,
+    "audio_rewind_len": 120,
+    "audio_rewind_cap": 120
   },
   "results": [
     {

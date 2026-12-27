@@ -426,6 +426,15 @@ pub fn audio_bytes(m: Machine) -> Vec<u8> {
     gb.apu.audio_bytes(m.apu)
 }
 
+pub fn audio_len(m: Machine) -> u64 {
+    gb.apu.audio_len(m.apu)
+}
+
+/// Restore capture flag and PCM after a rewind decode that omitted the buffer.
+pub fn restore_audio_capture(mut m: Machine, on: bool, move audio: Vec<u8>) {
+    gb.apu.restore_capture(mut m.apu, on, move audio)
+}
+
 pub fn set_audio_live(mut m: Machine, on: bool) {
     gb.apu.set_live(mut m.apu, on)
 }
@@ -1918,6 +1927,15 @@ pub fn error_text(err: Error) -> str {
 
 /// Encode CPU, bus, mapper, PPU, APU, timer, and RTC state.
 pub fn encode_state(m: Machine) -> Vec<u8> {
+    encode_machine(m, true)
+}
+
+/// Encode machine state for rewind without cloning the APU capture buffer.
+pub fn encode_rewind_state(m: Machine) -> Vec<u8> {
+    encode_machine(m, false)
+}
+
+priv fn encode_machine(m: Machine, include_capture_audio: bool) -> Vec<u8> {
     let out: Vec<u8> = []
     gb.codec.put_bool(mut out, m.hw_cgb)
     gb.codec.put_bool(mut out, m.cgb_mode)
@@ -1944,7 +1962,11 @@ pub fn encode_state(m: Machine) -> Vec<u8> {
     gb.codec.put_vec(mut out, m.oam)
     gb.codec.put_vec(mut out, m.hram)
     gb.codec.put_vec(mut out, m.io)
-    gb.apu.encode(m.apu, mut out)
+    if include_capture_audio {
+        gb.apu.encode(m.apu, mut out)
+    } else {
+        gb.apu.encode_rewind(m.apu, mut out)
+    }
     gb.codec.put_u8(mut out, m.ie)
     gb.codec.put_u16(mut out, m.div)
     gb.codec.put_u8(mut out, m.tima)
