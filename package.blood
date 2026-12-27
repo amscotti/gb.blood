@@ -5,4 +5,52 @@ Package {
     entry: "gb.main"
     caps: [.Fs, .Env, .Stdio]
     test_caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "gb_sdl_init",
+            "gb_sdl_quit",
+            "gb_sdl_version",
+            "gb_sdl_open_window",
+            "gb_sdl_set_fullscreen",
+            "gb_sdl_is_fullscreen",
+            "gb_sdl_set_size",
+            "gb_sdl_window_w",
+            "gb_sdl_window_h",
+            "gb_sdl_set_scale_mode",
+            "gb_sdl_scale_mode",
+            "gb_sdl_present_rgb",
+            "gb_sdl_dest_x",
+            "gb_sdl_dest_y",
+            "gb_sdl_dest_w",
+            "gb_sdl_dest_h",
+            "gb_sdl_present_w",
+            "gb_sdl_present_h",
+            "gb_sdl_read_present_bytes",
+            "gb_sdl_poll",
+            "gb_sdl_event_key",
+            "gb_sdl_event_down",
+            "gb_sdl_copy_event_path",
+            "gb_sdl_key_down",
+            "gb_sdl_gamepad_button",
+            "gb_sdl_gamepad_axis",
+            "gb_sdl_audio_start",
+            "gb_sdl_audio_queue",
+            "gb_sdl_audio_queued",
+            "gb_sdl_audio_bound",
+            "gb_sdl_audio_pause",
+            "gb_sdl_show_open_dialog",
+            "gb_sdl_complete_dialog",
+            "gb_sdl_inject_drop",
+            "gb_sdl_inject_key",
+            "gb_sdl_attach_virtual_gamepad",
+            "gb_sdl_virtual_button",
+            "gb_sdl_delay"
+        ]
+        common: Link {
+            c_sources: ["src/sdl_shim.c"]
+            include_dirs: ["vendor/sdl3-3.4.22/include"]
+            lib_dirs: ["vendor/sdl3-3.4.22/lib"]
+            libs: ["SDL3"]
+        }
+    }
 }

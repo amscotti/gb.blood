@@ -14,6 +14,12 @@ blood_bin() {
     "$ROOT/tools/install-blood.sh"
 }
 
+need_sdl() {
+    SDL_PREFIX=$("$ROOT/tools/install-sdl.sh")
+    export LD_LIBRARY_PATH="$SDL_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LIBRARY_PATH="$SDL_PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+}
+
 need_toolchain() {
     if ! grep -q 'toolchain: "0.0.23"' "$ROOT/package.blood"; then
         echo "package.blood must pin Blood 0.0.23" >&2
@@ -29,6 +35,7 @@ need_toolchain() {
             exit 1
             ;;
     esac
+    need_sdl
 }
 
 cmd=${1:-}

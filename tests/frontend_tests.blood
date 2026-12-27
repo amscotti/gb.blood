@@ -1,0 +1,83 @@
+namespace gb
+
+priv fn frontend_blank_rom() -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "FRONT"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+priv fn boot_front() -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(frontend_blank_rom())?
+    gb.machine.boot(cart)?
+}
+
+priv fn run_front_frames(mut m: gb.machine.Machine, n: u64) -> () fails { gb.machine.Error } {
+    let target = m.frames + n
+    while m.frames < target {
+        gb.cpu.step(mut m)?
+    }
+}
+
+test "pressed A pulls P1 bit 0 low and requests the joypad interrupt" {
+    let m = boot_front()?
+    gb.machine.write(mut m, 0xff00, 0x10)
+    gb.machine.set_buttons(mut m, 0x10)
+    assert gb.machine.p1(m) & 0x01 == 0
+    assert gb.machine.read(mut m, 0xff0f) & 0x10 != 0
+}
+
+test "controls.json remaps keyboard A from Z to X" {
+    let map = gb.controls.parse("{\"keyboard\":{\"a\":\"X\"}}")?
+    assert map.a == 27
+    let held = gb.controls.defaults()
+    assert held.a == 29
+    assert map.a != held.a
+}
+
+test "missing controls.json keys keep the default mapping" {
+    let map = gb.controls.parse("{}")?
+    let defaults = gb.controls.defaults()
+    assert map.a == defaults.a
+    assert map.start == defaults.start
+    assert map.pad_a == defaults.pad_a
+}
+
+test "unknown keyboard mapping fails loudly" {
+    let message = try {
+        let _ = gb.controls.parse("{\"keyboard\":{\"a\":\"NotAKey\"}}")?
+        ""
+    } catch {
+        err => gb.controls.error_text(err)
+    }
+    assert message.contains("unknown keyboard mapping")
+}
+
+test "live audio queue stays within its bound" {
+    let m = boot_front()?
+    gb.machine.set_audio_live(mut m, true)
+    gb.machine.write(mut m, 0xff26, 0x80)
+    gb.machine.write(mut m, 0xff11, 0x80)
+    gb.machine.write(mut m, 0xff12, 0xf3)
+    gb.machine.write(mut m, 0xff13, 0x00)
+    gb.machine.write(mut m, 0xff14, 0x87)
+    run_front_frames(mut m, 90)?
+    assert gb.machine.audio_live_len(m) <= gb.machine.audio_live_bound()
+    let drained = gb.machine.take_audio_live(mut m)
+    assert drained.len() <= gb.machine.audio_live_bound()
+    assert gb.machine.audio_live_len(m) == 0
+}
+
+test "joypad buttons round-trip through a save state" {
+    let m = boot_front()?
+    gb.machine.set_buttons(mut m, 0x81)
+    let saved = gb.save.encode_state(m)
+    let restored = boot_front()?
+    gb.save.decode_state(mut restored, saved)?
+    assert gb.machine.buttons(restored) == 0x81
+}

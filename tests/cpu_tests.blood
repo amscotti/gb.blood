@@ -230,6 +230,6 @@ test "CGB-only cartridges fail loudly" {
     assert rejected
 }
 
-test "unimplemented emulator message is explicit" {
-    assert gb.not_implemented_text().contains("not implemented")
+test "unimplemented MCP message is explicit" {
+    assert gb.mcp_not_implemented_text().contains("not implemented")
 }

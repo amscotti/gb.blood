@@ -1,0 +1,326 @@
+namespace gb.frontend
+
+@derive(Eq, Show)
+pub enum Error {
+    Sdl,
+    Load(gb.cartridge.Error),
+    Machine(gb.machine.Error),
+    Save(gb.save.Error),
+    Controls(gb.controls.Error),
+    Io,
+    BadRom
+}
+
+pub fn error_text(err: Error) -> str {
+    match err {
+        .Sdl => "SDL3 front end failed",
+        .Load(load_err) => gb.cartridge.error_text(load_err),
+        .Machine(machine_err) => gb.machine.error_text(machine_err),
+        .Save(save_err) => gb.save.error_text(save_err),
+        .Controls(ctrl_err) => gb.controls.error_text(ctrl_err),
+        .Io => "front end file I/O failed",
+        .BadRom => "failed to read ROM"
+    }
+}
+
+pub struct Options {
+    pub rom_path: str,
+    pub model: str,
+    pub frames: u64,
+    pub dump_fb: str,
+    pub dump_json: str,
+    pub dump_present: str,
+    pub controls_path: str,
+    pub scale: str,
+    pub fullscreen: bool,
+    pub resize_w: i32,
+    pub resize_h: i32,
+    pub drop_path: str,
+    pub open_dialog: bool,
+    pub dialog_file: str,
+    pub press_key: i32,
+    pub virtual_gamepad: bool,
+    pub pad_button: i32,
+    pub stall_audio: bool,
+    pub probe_path: str,
+    pub leave_fullscreen: bool
+}
+
+priv fn load_machine(path: str, model: str) -> gb.machine.Machine needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail .BadRom
+    }
+    let cart = gb.cartridge.load_image(bytes) catch {
+        err => fail .Load(err)
+    }
+    if gb.cartridge.has_battery(cart) {
+        gb.save.load_battery_file(mut cart, gb.save.battery_path(path)) catch {
+            err => fail .Save(err)
+        }
+    }
+    let use_cgb = if model == "cgb" {
+        true
+    } else if model == "dmg" {
+        false
+    } else {
+        cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
+    }
+    let machine = if use_cgb {
+        gb.machine.boot_model(cart, true)?
+    } else {
+        gb.machine.boot(cart)?
+    } catch {
+        err => fail .Machine(err)
+    }
+    gb.machine.set_audio_live(mut machine, true)
+    machine
+}
+
+priv fn persist_battery(path: str, machine: gb.machine.Machine) -> () needs { std.sys.Fs } fails { Error } {
+    if gb.cartridge.has_battery(machine.cart) {
+        gb.save.write_battery(gb.save.battery_path(path), machine.cart, false) catch {
+            err => fail .Save(err)
+        }
+    }
+}
+
+priv fn run_until_frame(mut machine: gb.machine.Machine) -> () fails { Error } {
+    let target = machine.frames + 1
+    while machine.frames < target {
+        gb.cpu.step(mut machine) catch {
+            err => fail .Machine(err)
+        }
+        if machine.cycles > target * 70224 * 8 + 2000000 {
+            fail .Sdl
+        }
+    }
+}
+
+priv fn key_held(scancode: i32) -> bool needs { gb.sdl.Sys } {
+    gb.sdl.Sys.key_down(scancode) != 0
+}
+
+priv fn pad_held(button: i32) -> bool needs { gb.sdl.Sys } {
+    gb.sdl.Sys.gamepad_button(button) != 0
+}
+
+priv fn collect_buttons(map: gb.controls.Map) -> u8 needs { gb.sdl.Sys } {
+    let buttons: u8 = 0
+    if key_held(map.right) || pad_held(map.pad_right) { buttons = buttons | 0x01 }
+    if key_held(map.left) || pad_held(map.pad_left) { buttons = buttons | 0x02 }
+    if key_held(map.up) || pad_held(map.pad_up) { buttons = buttons | 0x04 }
+    if key_held(map.down) || pad_held(map.pad_down) { buttons = buttons | 0x08 }
+    if key_held(map.a) || pad_held(map.pad_a) { buttons = buttons | 0x10 }
+    if key_held(map.b) || pad_held(map.pad_b) { buttons = buttons | 0x20 }
+    if key_held(map.select) || pad_held(map.pad_select) { buttons = buttons | 0x40 }
+    if key_held(map.start) || pad_held(map.pad_start) { buttons = buttons | 0x80 }
+    let axis_x = gb.sdl.Sys.gamepad_axis(0)
+    let axis_y = gb.sdl.Sys.gamepad_axis(1)
+    if axis_x > 16000 { buttons = buttons | 0x01 }
+    if axis_x < -16000 { buttons = buttons | 0x02 }
+    if axis_y > 16000 { buttons = buttons | 0x08 }
+    if axis_y < -16000 { buttons = buttons | 0x04 }
+    buttons
+}
+
+priv fn event_path() -> str needs { gb.sdl.Sys } {
+    let buf = Vec.filled(4096, 0u8)
+    let n = gb.sdl.Sys.copy_event_path(mut buf)
+    if n <= 0 {
+        return ""
+    }
+    let bytes = buf.slice(0, n.to_u64())
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn scale_mode_id(scale: str) -> i32 {
+    if scale == "aspect" { 1 } else { 0 }
+}
+
+priv fn write_probe(path: str, machine: gb.machine.Machine, scale: str) -> () needs { gb.sdl.Sys, std.sys.Fs } fails { Error } {
+    if path == "" {
+        return
+    }
+    let s = ""
+    s.push("{\"sdl\":")
+    s.push_u64(gb.sdl.Sys.version().to_u64())
+    s.push(",\"window_w\":")
+    s.push_u64(gb.sdl.Sys.window_w().to_u64())
+    s.push(",\"window_h\":")
+    s.push_u64(gb.sdl.Sys.window_h().to_u64())
+    s.push(",\"fullscreen\":")
+    s.push_u64(gb.sdl.Sys.is_fullscreen().to_u64())
+    s.push(",\"scale\":\"")
+    s.push(scale)
+    s.push("\",\"scale_mode\":")
+    s.push_u64(gb.sdl.Sys.scale_mode().to_u64())
+    s.push(",\"dest_x\":")
+    s.push_u64(gb.sdl.Sys.dest_x().to_u64())
+    s.push(",\"dest_y\":")
+    s.push_u64(gb.sdl.Sys.dest_y().to_u64())
+    s.push(",\"dest_w\":")
+    s.push_u64(gb.sdl.Sys.dest_w().to_u64())
+    s.push(",\"dest_h\":")
+    s.push_u64(gb.sdl.Sys.dest_h().to_u64())
+    s.push(",\"present_w\":")
+    s.push_u64(gb.sdl.Sys.present_w().to_u64())
+    s.push(",\"present_h\":")
+    s.push_u64(gb.sdl.Sys.present_h().to_u64())
+    s.push(",\"p1\":")
+    s.push_u64(gb.machine.p1(machine).to_u64())
+    s.push(",\"buttons\":")
+    s.push_u64(gb.machine.buttons(machine).to_u64())
+    s.push(",\"audio_queued\":")
+    s.push_u64(gb.sdl.Sys.audio_queued().to_u64())
+    s.push(",\"audio_bound\":")
+    s.push_u64(gb.sdl.Sys.audio_bound().to_u64())
+    s.push(",\"audio_live\":")
+    s.push_u64(gb.machine.audio_live_len(machine))
+    s.push(",\"audio_live_bound\":")
+    s.push_u64(gb.machine.audio_live_bound())
+    s.push(",\"frames\":")
+    s.push_u64(machine.frames)
+    s.push("}\n")
+    std.sys.write_text(path, s) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+}
+
+/// Run the SDL3 desktop front end.
+pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    if gb.sdl.Sys.init() != 0 {
+        fail .Sdl
+    }
+    defer gb.sdl.Sys.quit()
+    let fullscreen = if opts.fullscreen { 1 } else { 0 }
+    if gb.sdl.Sys.open_window(640, 576, fullscreen) != 0 {
+        fail .Sdl
+    }
+    let _ = gb.sdl.Sys.set_scale_mode(scale_mode_id(opts.scale))
+    if opts.resize_w > 0 && opts.resize_h > 0 {
+        if gb.sdl.Sys.set_size(opts.resize_w, opts.resize_h) != 0 {
+            fail .Sdl
+        }
+        let _ = gb.sdl.Sys.set_scale_mode(scale_mode_id(opts.scale))
+    }
+    if gb.sdl.Sys.audio_start() != 0 {
+        std.sys.Stdio.eprintln("SDL audio device unavailable; queue remains bounded\n")
+    }
+    if opts.stall_audio {
+        let _ = gb.sdl.Sys.audio_pause(1)
+    }
+    if opts.virtual_gamepad {
+        if gb.sdl.Sys.attach_virtual_gamepad() != 0 {
+            fail .Sdl
+        }
+    }
+    let controls_path = if opts.controls_path == "" { "controls.json" } else { opts.controls_path.clone() }
+    let map = gb.controls.load_file(controls_path) catch {
+        err => fail .Controls(err)
+    }
+    let rom_path = opts.rom_path.clone()
+    let machine = load_machine(rom_path, opts.model)?
+    if opts.drop_path != "" {
+        gb.sdl.Sys.inject_drop(std.bytes.of_str(opts.drop_path))
+    }
+    if opts.open_dialog || opts.dialog_file != "" {
+        gb.sdl.Sys.show_open_dialog()
+    }
+    if opts.press_key >= 0 {
+        gb.sdl.Sys.inject_key(opts.press_key, 1)
+    }
+    if opts.pad_button >= 0 {
+        let _ = gb.sdl.Sys.virtual_button(opts.pad_button, 1)
+    }
+    let running = true
+    let opened_dialog_file = false
+    let frame_limit = opts.frames
+    while running {
+        let kind = gb.sdl.Sys.poll()
+        if kind == 1 {
+            running = false
+        } else if kind == 2 {
+            let _ = gb.sdl.Sys.set_scale_mode(scale_mode_id(opts.scale))
+        } else if kind == 3 || kind == 4 {
+            let path = event_path()
+            if path != "" {
+                persist_battery(rom_path, machine)?
+                rom_path = path
+                machine = load_machine(rom_path, opts.model)?
+            }
+        } else if kind == 5 {
+            let key = gb.sdl.Sys.event_key()
+            let down = gb.sdl.Sys.event_down() != 0
+            if down && key == 41 {
+                running = false
+            } else if down && key == 68 {
+                let next = if gb.sdl.Sys.is_fullscreen() != 0 { 0 } else { 1 }
+                let _ = gb.sdl.Sys.set_fullscreen(next)
+            } else if down && key == 18 {
+                gb.sdl.Sys.show_open_dialog()
+            } else if down && key == 59 {
+                let next = if gb.sdl.Sys.scale_mode() == 0 { 1 } else { 0 }
+                let _ = gb.sdl.Sys.set_scale_mode(next)
+            }
+        }
+        if opts.dialog_file != "" && !opened_dialog_file && machine.frames >= 1 {
+            gb.sdl.Sys.complete_dialog(std.bytes.of_str(opts.dialog_file))
+            opened_dialog_file = true
+        }
+        gb.machine.set_buttons(mut machine, collect_buttons(map))
+        run_until_frame(mut machine)?
+        if !opts.stall_audio {
+            let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
+        } else {
+            let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
+        }
+        let samples = gb.machine.take_audio_live(mut machine)
+        if samples.len() > 0 {
+            let _ = gb.sdl.Sys.audio_queue(samples)
+        }
+        if gb.sdl.Sys.audio_queued() > gb.sdl.Sys.audio_bound() {
+            fail .Sdl
+        }
+        if gb.machine.audio_live_len(machine) > gb.machine.audio_live_bound() {
+            fail .Sdl
+        }
+        if frame_limit > 0 && machine.frames >= frame_limit {
+            running = false
+        } else if frame_limit == 0 {
+            gb.sdl.Sys.delay(16)
+        }
+    }
+    if opts.leave_fullscreen {
+        if gb.sdl.Sys.set_fullscreen(0) != 0 {
+            fail .Sdl
+        }
+        let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
+    }
+    if opts.dump_fb != "" {
+        std.sys.Fs.write(opts.dump_fb, gb.machine.framebuffer(machine)) catch {
+            std.sys.IoError { .. } => fail .Io
+        }
+    }
+    if opts.dump_json != "" {
+        std.sys.write_text(opts.dump_json, gb.machine.json_state(machine)) catch {
+            std.sys.IoError { .. } => fail .Io
+        }
+    }
+    if opts.dump_present != "" {
+        let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
+        let w = gb.sdl.Sys.present_w()
+        let h = gb.sdl.Sys.present_h()
+        if w <= 0 || h <= 0 {
+            fail .Sdl
+        }
+        let buf = Vec.filled((w * h * 3).to_u64(), 0u8)
+        if gb.sdl.Sys.read_present(mut buf) != 0 {
+            fail .Sdl
+        }
+        std.sys.Fs.write(opts.dump_present, buf) catch {
+            std.sys.IoError { .. } => fail .Io
+        }
+    }
+    write_probe(opts.probe_path, machine, opts.scale)?
+    persist_battery(rom_path, machine)?
+}
