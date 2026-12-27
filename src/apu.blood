@@ -1,0 +1,1373 @@
+namespace gb.apu
+
+const SAMPLE_RATE: u64 = 48000
+const CPU_HZ: u64 = 4194304
+const CH_STEP: i16 = 34
+
+@derive(Copy)
+pub struct Square {
+    pub enabled: bool,
+    dac: bool,
+    length: u16,
+    length_enable: bool,
+    volume: u8,
+    env_volume: u8,
+    env_dir: bool,
+    env_period: u8,
+    env_timer: u8,
+    duty: u8,
+    duty_pos: u8,
+    duty_out: bool,
+    freq: u16,
+    timer: u16,
+    sample: u8,
+    delay: u8,
+    suppressed: bool,
+    env_clock: bool,
+    env_locked: bool,
+    reload_hold: u8
+}
+
+@derive(Copy)
+pub struct Wave {
+    pub enabled: bool,
+    dac: bool,
+    length: u16,
+    length_enable: bool,
+    volume_code: u8,
+    freq: u16,
+    timer: u16,
+    pos: u8,
+    sample: u8,
+    just_read: bool,
+    started: bool
+}
+
+@derive(Copy)
+pub struct Noise {
+    pub enabled: bool,
+    dac: bool,
+    length: u16,
+    length_enable: bool,
+    volume: u8,
+    env_volume: u8,
+    env_dir: bool,
+    env_period: u8,
+    env_timer: u8,
+    clock_shift: u8,
+    width7: bool,
+    divisor: u8,
+    timer: u32,
+    lfsr: u16,
+    sample: u8,
+    env_clock: bool,
+    env_locked: bool,
+    counter: u16,
+    alignment: u8,
+    did_step: bool,
+    counter_active: bool
+}
+
+pub struct Apu {
+    pub enabled: bool,
+    cgb: bool,
+    nr10: u8,
+    nr11: u8,
+    nr12: u8,
+    nr13: u8,
+    nr14: u8,
+    nr21: u8,
+    nr22: u8,
+    nr23: u8,
+    nr24: u8,
+    nr30: u8,
+    nr31: u8,
+    nr32: u8,
+    nr33: u8,
+    nr34: u8,
+    nr41: u8,
+    nr42: u8,
+    nr43: u8,
+    nr44: u8,
+    nr50: u8,
+    nr51: u8,
+    wave: Vec<u8>,
+    ch1: Square,
+    ch2: Square,
+    ch3: Wave,
+    ch4: Noise,
+    frame_step: u8,
+    sweep_period: u8,
+    sweep_timer: u8,
+    sweep_shift: u8,
+    sweep_negate: bool,
+    sweep_shadow: u16,
+    sweep_enabled: bool,
+    sweep_negate_calc: bool,
+    sweep_calc_delay: u16,
+    sweep_calc_negate: bool,
+    skip_div: u8,
+    div_divider: u8,
+    speed_half: bool,
+    lf_half: bool,
+    lf_div: bool,
+    double_speed: bool,
+    noise_bg: bool,
+    pending_env: u8,
+    sample_acc: u64,
+    capture: bool,
+    audio: Vec<u8>
+}
+
+priv fn filled(n: u64, v: u8) -> Vec<u8> {
+    Vec.filled(n, v)
+}
+
+priv fn blank_square() -> Square {
+    Square {
+        enabled: false,
+        dac: false,
+        length: 0,
+        length_enable: false,
+        volume: 0,
+        env_volume: 0,
+        env_dir: false,
+        env_period: 0,
+        env_timer: 0,
+        duty: 0,
+        duty_pos: 0,
+        duty_out: false,
+        freq: 0,
+        timer: 0,
+        sample: 0,
+        delay: 0,
+        suppressed: false,
+        env_clock: false,
+        env_locked: false,
+        reload_hold: 0
+    }
+}
+
+priv fn blank_wave() -> Wave {
+    Wave {
+        enabled: false,
+        dac: false,
+        length: 0,
+        length_enable: false,
+        volume_code: 0,
+        freq: 0,
+        timer: 0,
+        pos: 0,
+        sample: 0,
+        just_read: false,
+        started: false
+    }
+}
+
+priv fn blank_noise() -> Noise {
+    Noise {
+        enabled: false,
+        dac: false,
+        length: 0,
+        length_enable: false,
+        volume: 0,
+        env_volume: 0,
+        env_dir: false,
+        env_period: 0,
+        env_timer: 0,
+        clock_shift: 0,
+        width7: false,
+        divisor: 0,
+        timer: 0,
+        lfsr: 0x7fff,
+        sample: 0,
+        env_clock: false,
+        env_locked: false,
+        counter: 0,
+        alignment: 0,
+        did_step: false,
+        counter_active: false
+    }
+}
+
+priv fn duty_high(duty: u8, pos: u8) -> bool {
+    match duty {
+        0 => pos == 7,
+        1 => pos == 0 || pos == 7,
+        2 => pos == 0 || pos >= 5,
+        _ => pos >= 1 && pos <= 6
+    }
+}
+
+priv fn noise_period(divisor: u8, shift: u8) -> u32 {
+    let base: u32 = match divisor {
+        0 => 8,
+        1 => 16,
+        2 => 32,
+        3 => 48,
+        4 => 64,
+        5 => 80,
+        6 => 96,
+        _ => 112
+    }
+    base << shift
+}
+
+priv fn noise_step_tcycles(divisor: u8) -> u32 {
+    if divisor == 0 { 4 } else { divisor.to_u32() * 8 }
+}
+
+priv fn refresh_square(mut ch: Square) {
+    if !ch.enabled || ch.suppressed {
+        ch.sample = 0
+    } else if ch.duty_out {
+        ch.sample = ch.volume
+    } else {
+        ch.sample = 0
+    }
+}
+
+priv fn nrx2_glitch(mut ch: Square, value: u8, old_value: u8) {
+    if ch.env_clock {
+        ch.env_timer = value & 0x07
+    }
+    let should_tick = (value & 0x07) != 0 && (old_value & 0x07) == 0 && !ch.env_locked
+    let should_invert = ((value & 0x08) != 0) != ((old_value & 0x08) != 0)
+    if (value & 0x0f) == 0x08 && (old_value & 0x0f) == 0x08 && !ch.env_locked {
+        should_tick = true
+    }
+    if should_invert {
+        if (value & 0x08) != 0 {
+            if (old_value & 0x07) == 0 && !ch.env_locked {
+                ch.volume = ch.volume ^ 0x0f
+            } else {
+                ch.volume = 0x0eu8.wrapping_sub(ch.volume) & 0x0f
+            }
+            should_tick = false
+        } else {
+            ch.volume = 0x10u8.wrapping_sub(ch.volume) & 0x0f
+        }
+    }
+    if should_tick {
+        if (value & 0x08) != 0 {
+            ch.volume = (ch.volume + 1) & 0x0f
+        } else {
+            ch.volume = ch.volume.wrapping_sub(1) & 0x0f
+        }
+    } else if (value & 0x07) == 0 && ch.env_clock {
+        ch.env_clock = false
+    }
+    ch.env_volume = ch.volume
+    ch.env_dir = (value & 0x08) != 0
+    ch.env_period = value & 0x07
+}
+
+priv fn nrx2_glitch_noise(mut ch: Noise, value: u8, old_value: u8) {
+    if ch.env_clock {
+        ch.env_timer = value & 0x07
+    }
+    let should_tick = (value & 0x07) != 0 && (old_value & 0x07) == 0 && !ch.env_locked
+    let should_invert = ((value & 0x08) != 0) != ((old_value & 0x08) != 0)
+    if (value & 0x0f) == 0x08 && (old_value & 0x0f) == 0x08 && !ch.env_locked {
+        should_tick = true
+    }
+    if should_invert {
+        if (value & 0x08) != 0 {
+            if (old_value & 0x07) == 0 && !ch.env_locked {
+                ch.volume = ch.volume ^ 0x0f
+            } else {
+                ch.volume = 0x0eu8.wrapping_sub(ch.volume) & 0x0f
+            }
+            should_tick = false
+        } else {
+            ch.volume = 0x10u8.wrapping_sub(ch.volume) & 0x0f
+        }
+    }
+    if should_tick {
+        if (value & 0x08) != 0 {
+            ch.volume = (ch.volume + 1) & 0x0f
+        } else {
+            ch.volume = ch.volume.wrapping_sub(1) & 0x0f
+        }
+    } else if (value & 0x07) == 0 && ch.env_clock {
+        ch.env_clock = false
+    }
+    ch.env_volume = ch.volume
+    ch.env_dir = (value & 0x08) != 0
+    ch.env_period = value & 0x07
+}
+
+priv fn wave_shift(code: u8) -> u8 {
+    match code {
+        0 => 4,
+        1 => 0,
+        2 => 1,
+        _ => 2
+    }
+}
+
+/// Boot the APU in the documented post-boot powered-on state.
+pub fn boot(cgb: bool, div: u16) -> Apu {
+    let wave = if cgb {
+        let w = filled(16, 0)
+        for i in 0..16 {
+            w.items.set(i, if (i & 1) == 0 { 0x00 } else { 0xff })
+        }
+        w
+    } else {
+        filled(16, 0)
+    }
+    let a = Apu {
+        enabled: true,
+        cgb,
+        nr10: 0x80,
+        nr11: 0xbf,
+        nr12: 0xf3,
+        nr13: 0xff,
+        nr14: 0xbf,
+        nr21: 0x3f,
+        nr22: 0x00,
+        nr23: 0xff,
+        nr24: 0xbf,
+        nr30: 0x7f,
+        nr31: 0xff,
+        nr32: 0x9f,
+        nr33: 0xff,
+        nr34: 0xbf,
+        nr41: 0xff,
+        nr42: 0x00,
+        nr43: 0x00,
+        nr44: 0xbf,
+        nr50: 0x77,
+        nr51: 0xf3,
+        wave,
+        ch1: blank_square(),
+        ch2: blank_square(),
+        ch3: blank_wave(),
+        ch4: blank_noise(),
+        frame_step: 0,
+        sweep_period: 0,
+        sweep_timer: 0,
+        sweep_shift: 0,
+        sweep_negate: false,
+        sweep_shadow: 0,
+        sweep_enabled: false,
+        sweep_negate_calc: false,
+        sweep_calc_delay: 0,
+        sweep_calc_negate: false,
+        skip_div: 0,
+        div_divider: 0,
+        speed_half: false,
+        lf_half: false,
+        lf_div: true,
+        double_speed: false,
+        noise_bg: false,
+        pending_env: 0,
+        sample_acc: 0,
+        capture: false,
+        audio: []
+    }
+    a.ch1.dac = true
+    a.ch1.volume = 0x0f
+    a.ch1.env_volume = 0x0f
+    a.ch1.env_dir = false
+    a.ch1.env_period = 3
+    a.ch1.duty = 2
+    a.ch1.length = 1
+    a.ch1.enabled = true
+    a.ch1.freq = 0x07ff
+    a.ch1.timer = 4
+    a.ch1.duty_out = duty_high(a.ch1.duty, a.ch1.duty_pos)
+    let _ = div
+    a
+}
+
+pub fn set_capture(mut a: Apu, on: bool) {
+    a.capture = on
+    if on {
+        a.audio = []
+        a.sample_acc = 0
+    }
+}
+
+pub fn audio_bytes(a: Apu) -> Vec<u8> {
+    a.audio.clone()
+}
+
+pub fn pcm12(a: Apu) -> u8 {
+    if !a.cgb {
+        return 0xff
+    }
+    (a.ch2.sample << 4) | a.ch1.sample
+}
+
+pub fn pcm34(a: Apu) -> u8 {
+    if !a.cgb {
+        return 0xff
+    }
+    (a.ch4.sample << 4) | a.ch3.sample
+}
+
+priv fn nr52(a: Apu) -> u8 {
+    let v: u8 = 0x70
+    if a.enabled {
+        v = v | 0x80
+    }
+    if a.ch1.enabled {
+        v = v | 0x01
+    }
+    if a.ch2.enabled {
+        v = v | 0x02
+    }
+    if a.ch3.enabled {
+        v = v | 0x04
+    }
+    if a.ch4.enabled {
+        v = v | 0x08
+    }
+    v
+}
+
+priv fn wave_read(a: Apu, reg: u8) -> u8 {
+    if a.ch3.enabled {
+        if !a.cgb && !a.ch3.just_read {
+            return 0xff
+        }
+        a.wave[(a.ch3.pos / 2).to_u64()]
+    } else {
+        a.wave[(reg - 0x30).to_u64()]
+    }
+}
+
+/// Read an APU register or wave RAM byte.
+pub fn read(a: Apu, reg: u8) -> u8 {
+    match reg {
+        0x10 => a.nr10 | 0x80,
+        0x11 => a.nr11 | 0x3f,
+        0x12 => a.nr12,
+        0x13 => 0xff,
+        0x14 => a.nr14 | 0xbf,
+        0x15 => 0xff,
+        0x16 => a.nr21 | 0x3f,
+        0x17 => a.nr22,
+        0x18 => 0xff,
+        0x19 => a.nr24 | 0xbf,
+        0x1a => a.nr30 | 0x7f,
+        0x1b => 0xff,
+        0x1c => a.nr32 | 0x9f,
+        0x1d => 0xff,
+        0x1e => a.nr34 | 0xbf,
+        0x1f => 0xff,
+        0x20 => 0xff,
+        0x21 => a.nr42,
+        0x22 => a.nr43,
+        0x23 => a.nr44 | 0xbf,
+        0x24 => a.nr50,
+        0x25 => a.nr51,
+        0x26 => nr52(a),
+        0x30 => wave_read(a, 0x30),
+        0x31 => wave_read(a, 0x31),
+        0x32 => wave_read(a, 0x32),
+        0x33 => wave_read(a, 0x33),
+        0x34 => wave_read(a, 0x34),
+        0x35 => wave_read(a, 0x35),
+        0x36 => wave_read(a, 0x36),
+        0x37 => wave_read(a, 0x37),
+        0x38 => wave_read(a, 0x38),
+        0x39 => wave_read(a, 0x39),
+        0x3a => wave_read(a, 0x3a),
+        0x3b => wave_read(a, 0x3b),
+        0x3c => wave_read(a, 0x3c),
+        0x3d => wave_read(a, 0x3d),
+        0x3e => wave_read(a, 0x3e),
+        0x3f => wave_read(a, 0x3f),
+        _ => 0xff
+    }
+}
+
+priv fn power_off(mut a: Apu) {
+    let len1 = a.ch1.length
+    let len2 = a.ch2.length
+    let len3 = a.ch3.length
+    let len4 = a.ch4.length
+    a.enabled = false
+    a.nr10 = 0
+    a.nr11 = 0
+    a.nr12 = 0
+    a.nr13 = 0
+    a.nr14 = 0
+    a.nr21 = 0
+    a.nr22 = 0
+    a.nr23 = 0
+    a.nr24 = 0
+    a.nr30 = 0
+    a.nr31 = 0
+    a.nr32 = 0
+    a.nr33 = 0
+    a.nr34 = 0
+    a.nr41 = 0
+    a.nr42 = 0
+    a.nr43 = 0
+    a.nr44 = 0
+    a.nr50 = 0
+    a.nr51 = 0
+    a.ch1 = blank_square()
+    a.ch2 = blank_square()
+    a.ch3 = blank_wave()
+    a.ch4 = blank_noise()
+    a.frame_step = 0
+    a.div_divider = 0
+    a.skip_div = 0
+    a.sweep_enabled = false
+    a.sweep_negate_calc = false
+    a.sweep_calc_delay = 0
+    a.noise_bg = false
+    if !a.cgb {
+        a.ch1.length = len1
+        a.ch2.length = len2
+        a.ch3.length = len3
+        a.ch4.length = len4
+    }
+}
+
+priv fn power_on(mut a: Apu, div: u16, double_speed: bool) {
+    a.enabled = true
+    a.frame_step = 0
+    a.skip_div = 0
+    a.div_divider = 0
+    a.lf_div = true
+    a.lf_half = false
+    a.ch4.alignment = 0
+    let bit: u16 = if double_speed { 0x2000 } else { 0x1000 }
+    if (div & bit) != 0 {
+        a.skip_div = 1
+        a.div_divider = 1
+    }
+}
+
+priv fn extra_length_square(mut ch: Square, frame_step: u8, trigger: bool) {
+    if (frame_step & 1) != 0 && !ch.length_enable && ch.length > 0 {
+        ch.length -= 1
+        if ch.length == 0 {
+            if trigger {
+                ch.length = 63
+            } else {
+                ch.enabled = false
+                ch.sample = 0
+            }
+        }
+    }
+}
+
+priv fn extra_length_wave(mut ch: Wave, frame_step: u8, trigger: bool) {
+    if (frame_step & 1) != 0 && !ch.length_enable && ch.length > 0 {
+        ch.length -= 1
+        if ch.length == 0 {
+            if trigger {
+                ch.length = 255
+            } else {
+                ch.enabled = false
+                ch.sample = 0
+            }
+        }
+    }
+}
+
+priv fn extra_length_noise(mut ch: Noise, frame_step: u8, trigger: bool) {
+    if (frame_step & 1) != 0 && !ch.length_enable && ch.length > 0 {
+        ch.length -= 1
+        if ch.length == 0 {
+            if trigger {
+                ch.length = 63
+            } else {
+                ch.enabled = false
+                ch.sample = 0
+            }
+        }
+    }
+}
+
+priv fn trigger_square(mut ch: Square, nrx2: u8, nrx4: u8, freq_lo: u8, lf_div: bool) {
+    let was_active = ch.enabled
+    ch.dac = (nrx2 & 0xf8) != 0
+    ch.freq = ((nrx4 & 0x07).to_u16() << 8) | freq_lo.to_u16()
+    ch.volume = nrx2 >> 4
+    ch.env_volume = ch.volume
+    ch.env_dir = (nrx2 & 0x08) != 0
+    ch.env_period = nrx2 & 0x07
+    ch.env_timer = ch.env_period
+    ch.env_clock = false
+    ch.env_locked = false
+    ch.reload_hold = 0
+    if ch.length == 0 {
+        ch.length = 64
+        ch.length_enable = false
+    }
+    if !was_active {
+        ch.delay = if lf_div { 8 } else { 10 }
+        ch.timer = (2048 - ch.freq) * 4
+        ch.suppressed = true
+        ch.sample = 0
+    } else {
+        ch.delay = if lf_div { 4 } else { 6 }
+        ch.timer = (2048 - ch.freq) * 4
+        ch.duty_out = duty_high(ch.duty, ch.duty_pos)
+        refresh_square(mut ch)
+    }
+    if ch.dac {
+        ch.enabled = true
+        refresh_square(mut ch)
+    } else {
+        ch.enabled = false
+        ch.sample = 0
+        ch.suppressed = false
+        ch.delay = 0
+    }
+}
+
+priv fn corrupt_wave_retrigger(mut a: Apu) {
+    let offset = ((a.ch3.pos + 1) >> 1) & 0x0f
+    if offset < 4 {
+        let v = a.wave[offset.to_u64()]
+        a.wave.items.set(0, v)
+    } else {
+        let base = (offset & 0x0c).to_u64()
+        let first = a.wave[0]
+        let block = a.wave[base]
+        let cur = a.wave[offset.to_u64()]
+        a.wave.items.set(base, (first & block) | (first & cur) | (block & cur))
+        for i in 0..4 {
+            let v = a.wave[base + i]
+            a.wave.items.set(i, v)
+        }
+    }
+}
+
+priv fn trigger_wave(mut a: Apu) {
+    // DMG wave RAM is corrupted if the channel is retriggered one APU cycle
+    // before the next sample read. CPU writes land at the start of the M-cycle,
+    // so that window is observed as timer == 2.
+    if !a.cgb && a.ch3.enabled && a.ch3.timer == 2 {
+        corrupt_wave_retrigger(mut a)
+    }
+    a.ch3.dac = (a.nr30 & 0x80) != 0
+    a.ch3.freq = ((a.nr34 & 0x07).to_u16() << 8) | a.nr33.to_u16()
+    a.ch3.timer = (2048 - a.ch3.freq) * 2 + 6
+    let was_active = a.ch3.enabled
+    a.ch3.pos = 0
+    a.ch3.started = false
+    if !was_active {
+        a.ch3.sample = 0
+    }
+    a.ch3.volume_code = (a.nr32 >> 5) & 0x03
+    if a.ch3.length == 0 {
+        a.ch3.length = 256
+        a.ch3.length_enable = false
+    }
+    if a.ch3.dac {
+        a.ch3.enabled = true
+    } else {
+        a.ch3.enabled = false
+        a.ch3.sample = 0
+    }
+}
+
+priv fn prepare_noise_start(mut a: Apu) {
+    let was_active = a.ch4.enabled
+    let was_bg = a.noise_bg
+    a.ch4.counter_active = a.ch4.dac
+    a.noise_bg = true
+    let divisor = a.ch4.divisor
+    let align = a.ch4.alignment
+    if divisor > 1 && a.ch4.timer == 2 {
+        a.ch4.counter = (a.ch4.counter + 1) & 0x3fff
+    } else if a.ch4.timer == 4 && (align & 3) == 0 && was_active {
+        if divisor == 0 {
+            divisor = 8
+        } else if divisor == 1 {
+            let mask: u16 = 1u16 << a.ch4.clock_shift
+            let old_bit = (a.ch4.counter & mask) != 0
+            a.ch4.counter = (a.ch4.counter + 1) & 0x3fff
+            let new_bit = (a.ch4.counter & mask) != 0
+            if new_bit && !old_bit {
+                step_noise_lfsr(mut a.ch4)
+            }
+        }
+    }
+    let countdown: i32 = if a.ch4.divisor == 0 { 6 } else { (a.ch4.divisor.to_i32() * 4) + 6 }
+    if (align & 1) != 0 {
+        if a.ch4.divisor == 0 {
+            if was_bg {
+                countdown -= 1
+            } else {
+                countdown += 1
+            }
+        } else if (align & 2) != 0 {
+            if a.ch4.divisor == 1 && !was_active {
+                countdown += 1
+            } else {
+                countdown -= 3
+            }
+        } else {
+            countdown -= 1
+            if a.ch4.divisor == 1 && was_active {
+                countdown -= 4
+            }
+        }
+    } else if a.ch4.divisor != 0 {
+        if (align & 2) != 0 {
+            countdown -= 2
+        } else if a.ch4.divisor > 1 {
+            countdown -= 4
+        } else if a.ch4.divisor == 1 && was_active && a.ch4.clock_shift == 0 {
+            countdown -= 4
+        }
+    }
+    if a.ch4.divisor > 1 {
+        if !a.ch4.counter_active && (align & 3) == 0 {
+            countdown += 4
+        }
+    } else if was_bg && !was_active && (align & 3) == 0 && a.ch4.divisor == 1 {
+        countdown -= 4
+    }
+    if countdown < 1 {
+        countdown = 1
+    }
+    a.ch4.timer = countdown.to_u32() * 2
+    a.ch4.lfsr = 0x7fff
+    a.ch4.did_step = (align & 3) == 2
+}
+
+priv fn trigger_noise(mut a: Apu) {
+    a.ch4.dac = (a.nr42 & 0xf8) != 0
+    a.ch4.volume = a.nr42 >> 4
+    a.ch4.env_volume = a.ch4.volume
+    a.ch4.env_dir = (a.nr42 & 0x08) != 0
+    a.ch4.env_period = a.nr42 & 0x07
+    a.ch4.env_timer = a.ch4.env_period
+    a.ch4.env_clock = false
+    a.ch4.env_locked = false
+    a.ch4.clock_shift = a.nr43 >> 4
+    a.ch4.width7 = (a.nr43 & 0x08) != 0
+    a.ch4.divisor = a.nr43 & 0x07
+    prepare_noise_start(mut a)
+    a.ch4.sample = 0
+    if a.ch4.length == 0 {
+        a.ch4.length = 64
+        a.ch4.length_enable = false
+    }
+    if a.ch4.dac {
+        a.ch4.enabled = true
+    } else {
+        a.ch4.enabled = false
+        a.ch4.sample = 0
+    }
+}
+
+priv fn sweep_calc(a: Apu) -> u16 {
+    let delta = a.sweep_shadow >> a.sweep_shift
+    if a.sweep_negate {
+        a.sweep_shadow.wrapping_sub(delta)
+    } else {
+        a.sweep_shadow.wrapping_add(delta)
+    }
+}
+
+priv fn sweep_overflow_check(mut a: Apu) {
+    let delta = a.sweep_shadow >> a.sweep_shift
+    let next = if a.sweep_calc_negate {
+        a.sweep_shadow.wrapping_sub(delta)
+    } else {
+        a.sweep_shadow.wrapping_add(delta)
+    }
+    if !a.sweep_calc_negate && next > 2047 {
+        a.ch1.enabled = false
+        a.ch1.sample = 0
+    }
+    if a.sweep_calc_negate {
+        a.sweep_negate_calc = true
+    }
+}
+
+priv fn schedule_sweep_calc(mut a: Apu, extra: u16) {
+    a.sweep_calc_negate = a.sweep_negate
+    if a.sweep_shift == 0 {
+        sweep_overflow_check(mut a)
+        a.sweep_calc_delay = 0
+    } else {
+        a.sweep_calc_delay = a.sweep_shift.to_u16() * 4 + extra
+    }
+}
+
+priv fn tick_sweep_calc(mut a: Apu) {
+    if a.sweep_calc_delay == 0 {
+        return
+    }
+    a.sweep_calc_delay -= 1
+    if a.sweep_calc_delay == 0 {
+        sweep_overflow_check(mut a)
+    }
+}
+
+priv fn sweep_clock(mut a: Apu) {
+    if !a.sweep_enabled {
+        return
+    }
+    if a.sweep_timer > 0 {
+        a.sweep_timer -= 1
+    }
+    if a.sweep_timer == 0 {
+        a.sweep_timer = if a.sweep_period == 0 { 8 } else { a.sweep_period }
+        if a.sweep_period != 0 {
+            if a.sweep_shift != 0 {
+                let next = sweep_calc(a)
+                a.sweep_shadow = next & 0x07ff
+                a.ch1.freq = a.sweep_shadow
+                a.nr13 = a.sweep_shadow.to_u8()
+                a.nr14 = (a.nr14 & 0xf8) | ((a.sweep_shadow >> 8).to_u8() & 0x07)
+            }
+            schedule_sweep_calc(mut a, 4)
+        }
+    }
+}
+
+priv fn clock_length(mut a: Apu) {
+    if a.ch1.length_enable && a.ch1.length > 0 {
+        a.ch1.length -= 1
+        if a.ch1.length == 0 {
+            a.ch1.enabled = false
+            a.ch1.sample = 0
+        }
+    }
+    if a.ch2.length_enable && a.ch2.length > 0 {
+        a.ch2.length -= 1
+        if a.ch2.length == 0 {
+            a.ch2.enabled = false
+            a.ch2.sample = 0
+        }
+    }
+    if a.ch3.length_enable && a.ch3.length > 0 {
+        a.ch3.length -= 1
+        if a.ch3.length == 0 {
+            a.ch3.enabled = false
+            a.ch3.sample = 0
+        }
+    }
+    if a.ch4.length_enable && a.ch4.length > 0 {
+        a.ch4.length -= 1
+        if a.ch4.length == 0 {
+            a.ch4.enabled = false
+            a.ch4.sample = 0
+        }
+    }
+}
+
+priv fn clock_square_env(mut ch: Square) {
+    if !ch.env_clock {
+        return
+    }
+    ch.env_clock = false
+    if ch.env_locked || ch.env_period == 0 {
+        return
+    }
+    if ch.env_dir {
+        if ch.volume < 15 {
+            ch.volume += 1
+        } else {
+            ch.env_locked = true
+        }
+    } else if ch.volume > 0 {
+        ch.volume -= 1
+    } else {
+        ch.env_locked = true
+    }
+    refresh_square(mut ch)
+}
+
+priv fn clock_noise_env(mut ch: Noise) {
+    if !ch.env_clock {
+        return
+    }
+    ch.env_clock = false
+    if ch.env_locked || ch.env_period == 0 {
+        return
+    }
+    if ch.env_dir {
+        if ch.volume < 15 {
+            ch.volume += 1
+        } else {
+            ch.env_locked = true
+        }
+    } else if ch.volume > 0 {
+        ch.volume -= 1
+    } else {
+        ch.env_locked = true
+    }
+    if ch.enabled {
+        if (ch.lfsr & 1) == 0 {
+            ch.sample = ch.volume
+        } else {
+            ch.sample = 0
+        }
+    }
+}
+
+priv fn step_noise_lfsr(mut ch: Noise) {
+    let xor = (ch.lfsr & 1) ^ ((ch.lfsr >> 1) & 1)
+    ch.lfsr = ch.lfsr >> 1
+    if xor != 0 {
+        ch.lfsr = ch.lfsr | 0x4000
+        if ch.width7 {
+            ch.lfsr = (ch.lfsr & ~0x40) | 0x40
+        }
+    } else if ch.width7 {
+        ch.lfsr = ch.lfsr & ~0x40
+    }
+    if ch.enabled {
+        if (ch.lfsr & 1) == 0 {
+            ch.sample = ch.volume
+        } else {
+            ch.sample = 0
+        }
+    }
+}
+
+priv fn clock_envelope(mut a: Apu) {
+    clock_square_env(mut a.ch1)
+    clock_square_env(mut a.ch2)
+    clock_noise_env(mut a.ch4)
+}
+
+priv fn frame_clock(mut a: Apu) {
+    if a.skip_div == 1 {
+        a.skip_div = 2
+        return
+    }
+    if a.skip_div == 2 {
+        a.skip_div = 0
+    } else {
+        a.div_divider = a.div_divider.wrapping_add(1)
+    }
+    a.frame_step = a.div_divider
+    if (a.div_divider & 1) != 0 {
+        clock_length(mut a)
+    }
+    if (a.div_divider & 3) == 3 {
+        sweep_clock(mut a)
+    }
+    if (a.div_divider & 7) == 7 {
+        if !a.ch1.env_clock {
+            a.ch1.env_timer = a.ch1.env_timer.wrapping_sub(1) & 7
+        }
+        if !a.ch2.env_clock {
+            a.ch2.env_timer = a.ch2.env_timer.wrapping_sub(1) & 7
+        }
+        if !a.ch4.env_clock {
+            a.ch4.env_timer = a.ch4.env_timer.wrapping_sub(1) & 7
+        }
+    }
+    if a.double_speed {
+        a.pending_env = 4
+    } else {
+        clock_envelope(mut a)
+    }
+}
+
+/// Clock the envelope reload from a DIV rising edge of the APU bit.
+pub fn div_secondary_event(mut a: Apu, double_speed: bool) {
+    a.double_speed = double_speed
+    if !a.enabled {
+        return
+    }
+    if a.ch1.enabled && a.ch1.env_timer == 0 {
+        a.ch1.env_timer = a.ch1.env_period
+        a.ch1.env_clock = a.ch1.env_period != 0 && !a.ch1.env_locked
+    }
+    if a.ch2.enabled && a.ch2.env_timer == 0 {
+        a.ch2.env_timer = a.ch2.env_period
+        a.ch2.env_clock = a.ch2.env_period != 0 && !a.ch2.env_locked
+    }
+    if a.ch4.enabled && a.ch4.env_timer == 0 {
+        a.ch4.env_timer = a.ch4.env_period
+        a.ch4.env_clock = a.ch4.env_period != 0 && !a.ch4.env_locked
+    }
+}
+
+/// Clock the frame sequencer from a DIV falling edge of the APU bit.
+pub fn div_event(mut a: Apu, double_speed: bool) {
+    a.double_speed = double_speed
+    if a.enabled {
+        frame_clock(mut a)
+    }
+}
+
+priv fn tick_square(mut ch: Square, double_speed: bool) {
+    if !ch.enabled {
+        ch.sample = 0
+        ch.reload_hold = 0
+        return
+    }
+    if ch.delay > 0 {
+        ch.delay -= 1
+        if ch.suppressed {
+            ch.sample = 0
+        }
+        ch.reload_hold = 0
+        return
+    }
+    if ch.timer > 0 {
+        ch.timer -= 1
+    }
+    if ch.timer == 0 {
+        ch.timer = (2048 - ch.freq) * 4
+        ch.duty_pos = (ch.duty_pos + 1) & 7
+        ch.duty_out = duty_high(ch.duty, ch.duty_pos)
+        ch.suppressed = false
+        ch.reload_hold = 4
+    } else if ch.reload_hold > 0 {
+        ch.reload_hold -= 1
+    }
+    refresh_square(mut ch)
+}
+
+priv fn tick_wave(mut a: Apu) {
+    a.ch3.just_read = false
+    if !a.ch3.enabled {
+        a.ch3.sample = 0
+        return
+    }
+    if a.ch3.timer > 0 {
+        a.ch3.timer -= 1
+    }
+    if a.ch3.timer == 0 {
+        a.ch3.timer = (2048 - a.ch3.freq) * 2
+        a.ch3.pos = (a.ch3.pos + 1) & 31
+        a.ch3.just_read = true
+        a.ch3.started = true
+        let byte = a.wave[(a.ch3.pos / 2).to_u64()]
+        let nibble = if (a.ch3.pos & 1) == 0 { byte >> 4 } else { byte & 0x0f }
+        a.ch3.sample = nibble >> wave_shift(a.ch3.volume_code)
+    }
+}
+
+priv fn tick_noise(mut a: Apu) {
+    if a.lf_half {
+        a.ch4.alignment = (a.ch4.alignment + 1) & 0x0f
+    }
+    if !a.noise_bg && !a.ch4.counter_active {
+        if !a.ch4.enabled {
+            a.ch4.sample = 0
+        }
+        return
+    }
+    if a.ch4.timer > 0 {
+        a.ch4.timer -= 1
+    }
+    if a.ch4.timer == 0 {
+        a.ch4.timer = noise_step_tcycles(a.ch4.divisor)
+        let mask: u16 = 1u16 << a.ch4.clock_shift
+        let old_bit = (a.ch4.counter & mask) != 0
+        a.ch4.counter = (a.ch4.counter + 1) & 0x3fff
+        a.ch4.did_step = true
+        let new_bit = (a.ch4.counter & mask) != 0
+        if new_bit && !old_bit && a.ch4.enabled {
+            step_noise_lfsr(mut a.ch4)
+        }
+    }
+    if !a.ch4.enabled {
+        a.ch4.sample = 0
+    }
+}
+
+priv fn dac_out(sample: u8, dac: bool) -> i16 {
+    if !dac {
+        0
+    } else {
+        (15 - (sample.to_i16() * 2)) * CH_STEP
+    }
+}
+
+priv fn mix_side(a: Apu, left: bool) -> i16 {
+    let mask = if left { a.nr51 >> 4 } else { a.nr51 }
+    let vol = if left { ((a.nr50 >> 4) & 7) + 1 } else { (a.nr50 & 7) + 1 }
+    let s1 = if (mask & 1) != 0 { dac_out(a.ch1.sample, a.ch1.dac) } else { 0 }
+    let s2 = if (mask & 2) != 0 { dac_out(a.ch2.sample, a.ch2.dac) } else { 0 }
+    let s3 = if (mask & 4) != 0 { dac_out(a.ch3.sample, a.ch3.dac) } else { 0 }
+    let s4 = if (mask & 8) != 0 { dac_out(a.ch4.sample, a.ch4.dac) } else { 0 }
+    (s1 + s2 + s3 + s4) * vol.to_i16()
+}
+
+priv fn emit_sample(mut a: Apu) {
+    if !a.capture {
+        return
+    }
+    let left = mix_side(a, true)
+    let right = mix_side(a, false)
+    a.audio.push_u16_le(left.to_u16())
+    a.audio.push_u16_le(right.to_u16())
+}
+
+priv fn step_channels(mut a: Apu) {
+    tick_sweep_calc(mut a)
+    tick_square(mut a.ch1, a.double_speed)
+    tick_square(mut a.ch2, a.double_speed)
+    tick_wave(mut a)
+    tick_noise(mut a)
+    a.sample_acc = a.sample_acc.wrapping_add(SAMPLE_RATE)
+    if a.sample_acc >= CPU_HZ {
+        a.sample_acc = a.sample_acc.wrapping_sub(CPU_HZ)
+        emit_sample(mut a)
+    }
+}
+
+/// Advance the APU by one CPU T-cycle.
+pub fn tick(mut a: Apu, double_speed: bool) {
+    a.double_speed = double_speed
+    if a.pending_env > 0 {
+        a.pending_env -= 1
+        if a.pending_env == 0 {
+            clock_envelope(mut a)
+        }
+    }
+    if double_speed {
+        a.speed_half = !a.speed_half
+        if !a.speed_half {
+            return
+        }
+    }
+    a.lf_half = !a.lf_half
+    if a.lf_half {
+        a.lf_div = !a.lf_div
+    }
+    step_channels(mut a)
+}
+
+priv fn write_wave(mut a: Apu, reg: u8, value: u8) {
+    if a.ch3.enabled {
+        if !a.cgb && !a.ch3.just_read {
+            return
+        }
+        a.wave.items.set((a.ch3.pos / 2).to_u64(), value)
+    } else {
+        a.wave.items.set((reg - 0x30).to_u64(), value)
+    }
+}
+
+/// Write an APU register or wave RAM byte.
+pub fn write(mut a: Apu, reg: u8, value: u8, div: u16, double_speed: bool) {
+    if reg >= 0x30 && reg <= 0x3f {
+        write_wave(mut a, reg, value)
+        return
+    }
+    if reg == 0x26 {
+        if (value & 0x80) == 0 {
+            power_off(mut a)
+        } else if !a.enabled {
+            power_on(mut a, div, double_speed)
+        }
+        return
+    }
+    if !a.enabled {
+        if !a.cgb && (reg == 0x11 || reg == 0x16 || reg == 0x1b || reg == 0x20) {
+            match reg {
+                0x11 => {
+                    a.ch1.length = 64 - (value & 0x3f).to_u16()
+                    a.nr11 = value & 0x3f
+                },
+                0x16 => {
+                    a.ch2.length = 64 - (value & 0x3f).to_u16()
+                    a.nr21 = value & 0x3f
+                },
+                0x1b => {
+                    a.ch3.length = 256 - value.to_u16()
+                    a.nr31 = value
+                },
+                _ => {
+                    a.ch4.length = 64 - (value & 0x3f).to_u16()
+                    a.nr41 = value & 0x3f
+                }
+            }
+        }
+        return
+    }
+    match reg {
+        0x10 => {
+            let old_negate = a.sweep_negate
+            a.nr10 = value
+            a.sweep_period = (value >> 4) & 0x07
+            a.sweep_negate = (value & 0x08) != 0
+            a.sweep_shift = value & 0x07
+            if a.sweep_period == 0 && a.sweep_shift == 0 {
+                a.sweep_calc_delay = 0
+                a.sweep_enabled = false
+            }
+            if old_negate && !a.sweep_negate && a.sweep_negate_calc {
+                a.ch1.enabled = false
+                a.ch1.sample = 0
+            }
+        },
+        0x11 => {
+            a.nr11 = value
+            a.ch1.duty = value >> 6
+            a.ch1.length = 64 - (value & 0x3f).to_u16()
+        },
+        0x12 => {
+            let old = a.nr12
+            a.nr12 = value
+            a.ch1.dac = (value & 0xf8) != 0
+            if !a.ch1.dac {
+                a.ch1.enabled = false
+                a.ch1.sample = 0
+            } else if a.ch1.enabled {
+                nrx2_glitch(mut a.ch1, value, old)
+                refresh_square(mut a.ch1)
+            }
+        },
+        0x13 => {
+            a.nr13 = value
+            a.ch1.freq = (a.ch1.freq & 0x0700) | value.to_u16()
+            if a.ch1.reload_hold > 0 {
+                a.ch1.timer = (2048 - a.ch1.freq) * 4
+            }
+        },
+        0x14 => {
+            a.nr14 = value
+            a.ch1.freq = (a.ch1.freq & 0x00ff) | ((value & 0x07).to_u16() << 8)
+            if a.ch1.reload_hold > 0 {
+                a.ch1.timer = (2048 - a.ch1.freq) * 4
+            }
+            if (value & 0x80) != 0 {
+                trigger_square(mut a.ch1, a.nr12, value, a.nr13, a.lf_div)
+                a.sweep_shadow = a.ch1.freq
+                a.sweep_period = (a.nr10 >> 4) & 0x07
+                a.sweep_shift = a.nr10 & 0x07
+                a.sweep_negate = (a.nr10 & 0x08) != 0
+                a.sweep_timer = if a.sweep_period == 0 { 8 } else { a.sweep_period }
+                a.sweep_enabled = a.sweep_period != 0 || a.sweep_shift != 0
+                a.sweep_negate_calc = false
+                a.sweep_calc_delay = 0
+                if a.sweep_shift != 0 {
+                    schedule_sweep_calc(mut a, 8)
+                }
+            }
+            if (value & 0x40) != 0 {
+                extra_length_square(mut a.ch1, a.div_divider, (value & 0x80) != 0)
+            }
+            a.ch1.length_enable = (value & 0x40) != 0
+        },
+        0x16 => {
+            a.nr21 = value
+            a.ch2.duty = value >> 6
+            a.ch2.length = 64 - (value & 0x3f).to_u16()
+        },
+        0x17 => {
+            let old = a.nr22
+            a.nr22 = value
+            a.ch2.dac = (value & 0xf8) != 0
+            if !a.ch2.dac {
+                a.ch2.enabled = false
+                a.ch2.sample = 0
+            } else if a.ch2.enabled {
+                nrx2_glitch(mut a.ch2, value, old)
+                refresh_square(mut a.ch2)
+            }
+        },
+        0x18 => {
+            a.nr23 = value
+            a.ch2.freq = (a.ch2.freq & 0x0700) | value.to_u16()
+            if a.ch2.reload_hold > 0 {
+                a.ch2.timer = (2048 - a.ch2.freq) * 4
+            }
+        },
+        0x19 => {
+            a.nr24 = value
+            a.ch2.freq = (a.ch2.freq & 0x00ff) | ((value & 0x07).to_u16() << 8)
+            if a.ch2.reload_hold > 0 {
+                a.ch2.timer = (2048 - a.ch2.freq) * 4
+            }
+            if (value & 0x80) != 0 {
+                trigger_square(mut a.ch2, a.nr22, value, a.nr23, a.lf_div)
+            }
+            if (value & 0x40) != 0 {
+                extra_length_square(mut a.ch2, a.div_divider, (value & 0x80) != 0)
+            }
+            a.ch2.length_enable = (value & 0x40) != 0
+        },
+        0x1a => {
+            a.nr30 = value
+            a.ch3.dac = (value & 0x80) != 0
+            if !a.ch3.dac {
+                a.ch3.enabled = false
+                a.ch3.sample = 0
+            }
+        },
+        0x1b => {
+            a.nr31 = value
+            a.ch3.length = 256 - value.to_u16()
+        },
+        0x1c => {
+            a.nr32 = value
+            a.ch3.volume_code = (value >> 5) & 0x03
+            if a.ch3.enabled && a.ch3.started {
+                let byte = a.wave[(a.ch3.pos / 2).to_u64()]
+                let nibble = if (a.ch3.pos & 1) == 0 { byte >> 4 } else { byte & 0x0f }
+                a.ch3.sample = nibble >> wave_shift(a.ch3.volume_code)
+            }
+        },
+        0x1d => {
+            a.nr33 = value
+            a.ch3.freq = (a.ch3.freq & 0x0700) | value.to_u16()
+        },
+        0x1e => {
+            a.nr34 = value
+            a.ch3.freq = (a.ch3.freq & 0x00ff) | ((value & 0x07).to_u16() << 8)
+            if (value & 0x80) != 0 {
+                trigger_wave(mut a)
+            }
+            if (value & 0x40) != 0 {
+                extra_length_wave(mut a.ch3, a.div_divider, (value & 0x80) != 0)
+            }
+            a.ch3.length_enable = (value & 0x40) != 0
+        },
+        0x20 => {
+            a.nr41 = value
+            a.ch4.length = 64 - (value & 0x3f).to_u16()
+        },
+        0x21 => {
+            let old = a.nr42
+            a.nr42 = value
+            a.ch4.dac = (value & 0xf8) != 0
+            if !a.ch4.dac {
+                a.ch4.enabled = false
+                a.ch4.sample = 0
+                a.ch4.counter_active = false
+            } else if a.ch4.enabled {
+                nrx2_glitch_noise(mut a.ch4, value, old)
+                if (a.ch4.lfsr & 1) == 0 {
+                    a.ch4.sample = a.ch4.volume
+                } else {
+                    a.ch4.sample = 0
+                }
+            }
+        },
+        0x22 => {
+            a.nr43 = value
+            a.ch4.clock_shift = value >> 4
+            a.ch4.width7 = (value & 0x08) != 0
+            a.ch4.divisor = value & 0x07
+        },
+        0x23 => {
+            a.nr44 = value
+            if (value & 0x80) != 0 {
+                trigger_noise(mut a)
+            }
+            if (value & 0x40) != 0 {
+                extra_length_noise(mut a.ch4, a.div_divider, (value & 0x80) != 0)
+            }
+            a.ch4.length_enable = (value & 0x40) != 0
+        },
+        0x24 => a.nr50 = value,
+        0x25 => a.nr51 = value,
+        _ => ()
+    }
+}

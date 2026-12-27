@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 4 scoreboard writer."""
+"""Conformance runner and Phase 5 scoreboard writer."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,7 +34,14 @@ def safe_name(case_id: str) -> str:
     return case_id.replace("/", "__")
 
 
-def run_oracle(model: str, rom: Path, frames: int, out_rgb: Path, out_json: Path | None) -> None:
+def run_oracle(
+    model: str,
+    rom: Path,
+    frames: int,
+    out_rgb: Path,
+    out_json: Path | None,
+    out_audio: Path | None = None,
+) -> None:
     cmd = [
         str(ORACLE),
         "--model",
@@ -48,6 +57,8 @@ def run_oracle(model: str, rom: Path, frames: int, out_rgb: Path, out_json: Path
     ]
     if out_json is not None:
         cmd.extend(["--out-json", str(out_json)])
+    if out_audio is not None:
+        cmd.extend(["--out-audio", str(out_audio)])
     subprocess.check_call(cmd)
 
 
@@ -102,6 +113,14 @@ def phase4_required(case: dict) -> bool:
     if case_id.startswith("mooneye/misc/"):
         return True
     return case_id.startswith(PHASE4_SAMESUITE)
+
+
+def phase5_required(case: dict) -> bool:
+    if phase4_required(case):
+        return True
+    if case.get("oracle_exception"):
+        return False
+    return case.get("tier") == "apu"
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -234,14 +253,99 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase4_required(case),
+        "required": phase5_required(case),
         "detail": detail,
     }
 
 
-def gb_phase4(manifest: dict) -> dict:
+def pcm_samples(raw: bytes) -> tuple[int, ...]:
+    if len(raw) % 2 != 0:
+        raise SystemExit("audio capture length is not a whole number of 16-bit samples")
+    count = len(raw) // 2
+    return struct.unpack("<" + "h" * count, raw)
+
+
+def audio_silent(samples: tuple[int, ...]) -> bool:
+    return all(sample == 0 for sample in samples)
+
+
+def compare_audio(manifest: dict, tmp: Path) -> dict:
+    spec = manifest.get("audio")
+    if not isinstance(spec, dict):
+        raise SystemExit("manifest is missing the [audio] table")
+    frames = int(spec["frames"])
+    skip = int(spec["oracle_skip_samples"])
+    rms_max = float(spec["rms_max"])
+    max_abs_limit = int(spec["max_abs"])
+    length_slack = int(spec["length_slack"])
+    rom = ROOT / spec["path"]
+    gb_audio = tmp / "gb.raw"
+    oracle_audio = tmp / "oracle.raw"
+    oracle_rgb = tmp / "oracle-audio.rgb"
+    cmd = [
+        str(GB),
+        "--headless",
+        "--model",
+        spec["model"],
+        "--frames",
+        str(frames),
+        "--dump-audio",
+        str(gb_audio),
+        str(rom),
+    ]
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise SystemExit("gb audio capture failed: " + ((proc.stderr or "") + (proc.stdout or "")).strip())
+    run_oracle(spec["model"], rom, frames, oracle_rgb, None, oracle_audio)
+    gb_samples = pcm_samples(gb_audio.read_bytes())
+    oracle_samples = pcm_samples(oracle_audio.read_bytes())
+    if audio_silent(gb_samples) and not audio_silent(oracle_samples):
+        raise SystemExit("audio capture is silent while the oracle capture is not")
+    if abs(len(gb_samples) - len(oracle_samples)) > length_slack:
+        raise SystemExit(
+            f"audio capture length differs by {abs(len(gb_samples) - len(oracle_samples))} samples"
+        )
+    if skip < 0 or skip >= len(oracle_samples):
+        raise SystemExit("oracle audio skip is outside the capture")
+    oracle_aligned = oracle_samples[skip:]
+    count = min(len(gb_samples), len(oracle_aligned))
+    if count == 0:
+        raise SystemExit("audio comparison has no overlapping samples")
+    max_abs = 0
+    square = 0.0
+    for i in range(count):
+        delta = abs(gb_samples[i] - oracle_aligned[i])
+        if delta > max_abs:
+            max_abs = delta
+        square += float(delta * delta)
+    rms = math.sqrt(square / count)
+    ok = rms <= rms_max and max_abs <= max_abs_limit
+    result = {
+        "id": spec["id"],
+        "frames": frames,
+        "samples": count,
+        "oracle_skip_samples": skip,
+        "rms": rms,
+        "rms_max": rms_max,
+        "max_abs": max_abs,
+        "max_abs_limit": max_abs_limit,
+        "gb_silent": audio_silent(gb_samples),
+        "oracle_silent": audio_silent(oracle_samples),
+        "ok": ok,
+    }
+    print(
+        f"audio {spec['id']}: rms {rms:.3f} / {rms_max:.3f}, "
+        f"max_abs {max_abs} / {max_abs_limit}, samples {count}",
+        flush=True,
+    )
+    if not ok:
+        raise SystemExit("audio capture exceeded the manifest tolerance")
+    return result
+
+
+def gb_phase5(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase4-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase5-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -256,8 +360,16 @@ def gb_phase4(manifest: dict) -> dict:
     phase3 = [rec for rec in cases if phase3_required(rec)]
     phase3_pass = sum(1 for rec in phase3 if rec["status"] == "pass")
     exceptions = [rec["id"] for rec in cases if rec["oracle_exception"]]
+    exception_results = [
+        {"id": rec["id"], "status": rec["status"], "detail": rec["detail"]}
+        for rec in cases
+        if rec["oracle_exception"]
+    ]
+    phase4 = [rec for rec in cases if phase4_required(rec)]
+    phase4_pass = sum(1 for rec in phase4 if rec["status"] == "pass")
+    audio = compare_audio(manifest, tmp)
     scoreboard = {
-        "phase": 4,
+        "phase": 5,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
@@ -266,38 +378,39 @@ def gb_phase4(manifest: dict) -> dict:
         "phase2_passing": phase2_pass,
         "phase3_required": len(phase3),
         "phase3_passing": phase3_pass,
-        "phase4_required": len(required),
-        "phase4_passing": required_pass,
-        "phase4_failing": required_fail,
+        "phase4_required": len(phase4),
+        "phase4_passing": phase4_pass,
+        "phase5_required": len(required),
+        "phase5_passing": required_pass,
+        "phase5_failing": required_fail,
         "oracle_exceptions": exceptions,
+        "oracle_exception_results": exception_results,
+        "audio": audio,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-4.json"
-    md_path = REPORTS / "phase-4.md"
+    json_path = REPORTS / "phase-5.json"
+    md_path = REPORTS / "phase-5.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
+    exception_bits = []
+    for rec in exception_results:
+        exception_bits.append(f"{rec['id']} ({rec['status']}: {rec['detail']})")
     lines = [
-        "# Phase 4 scoreboard",
+        "# Phase 5 scoreboard",
         "",
-        "Phase 4 implements CGB hardware: double-speed mode, VRAM and WRAM",
-        "banking, GDMA and HDMA, CGB palettes and tile attributes, CGB priority,",
-        "and DMG compatibility palettes. CGB output expands each 5-bit channel",
-        "with `(c << 3) | (c >> 2)` and applies no color-correction curve.",
-        "`cgb-acid2` passes only on a pixel-exact match with `reference.png`.",
-        "`dmg-acid2` on CGB passes only on a pixel-exact match with",
-        "`reference-cgb.png`. Mooneye CGB `misc` cases pass on the Fibonacci",
-        "register signature. SameSuite DMA, interrupt, and PPU cases pass only",
-        "when the framebuffer matches the oracle at the checkpoint. Earlier DMG",
-        "CPU, cartridge, and PPU gates remain required. APU, SDL, and MCP cases",
-        "fail loudly because those phases are not implemented.",
+        "Phase 5 implements the four audio channels, the frame sequencer,",
+        "stereo mixing, and sample capture. Blargg `dmg_sound`, `cgb_sound`,",
+        "and their single-test ROMs pass only when the framebuffer matches the",
+        "oracle at the checkpoint. SameSuite APU cases use the same framebuffer",
+        "gate, except `channel_4_freq_change` and `channel_1_sweep_restart_2`,",
+        "which are known oracle exceptions and are reported without being",
+        "treated as passes. A headless `dmg_sound` audio capture is compared",
+        "with the oracle after skipping the oracle boot ROM samples, using the",
+        "RMS and peak tolerances recorded in the manifest. The audio gate fails",
+        "if gb.blood is silent while the oracle is not. Earlier CPU, cartridge,",
+        "PPU, and CGB gates remain required. Desktop and MCP still fail loudly.",
         "CGB mode targets revision E, matching the SameBoy oracle.",
-        "The Mooneye CGB-E `misc` gate is `unused_hwio-C`,",
-        "`boot_div-cgbABCDE`, `boot_hwio-C`, `boot_regs-cgb`, and",
-        "`vblank_stat_intr-C`. `boot_div-cgb0` is excluded because Mooneye",
-        "records it as pass only on CGB revision 0 and fail on CGB ABCDE,",
-        "matching the DMG revision 0 boot-test exclusion. One skip-boot DIV",
-        "cannot satisfy both CGB boot DIV tests. `boot_div-cgbABCDE` remains",
-        "required and is judged by the Fibonacci pass signature.",
+        "`boot_div-cgb0` stays excluded.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
@@ -305,7 +418,9 @@ def gb_phase4(manifest: dict) -> dict:
         f"- Phase 2 required: {scoreboard['phase2_passing']}/{scoreboard['phase2_required']}",
         f"- Phase 3 required: {scoreboard['phase3_passing']}/{scoreboard['phase3_required']}",
         f"- Phase 4 required: {scoreboard['phase4_passing']}/{scoreboard['phase4_required']}",
-        f"- Known oracle exceptions (reported separately): {', '.join(exceptions)}",
+        f"- Phase 5 required: {scoreboard['phase5_passing']}/{scoreboard['phase5_required']}",
+        f"- Known oracle exceptions (reported separately): {', '.join(exception_bits)}",
+        f"- Audio: rms {audio['rms']:.3f} / {audio['rms_max']:.3f}, max_abs {audio['max_abs']} / {audio['max_abs_limit']}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -320,14 +435,18 @@ def gb_phase4(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 4 required passing: {required_pass}/{len(required)}; "
+        f"Phase 5 required passing: {required_pass}/{len(required)}; "
+        f"Phase 4 required passing: {phase4_pass}/{len(phase4)}; "
         f"Phase 3 required passing: {phase3_pass}/{len(phase3)}; "
         f"Phase 2 required passing: {phase2_pass}/{len(phase2)}; "
         f"all passing: {passing}/{len(cases)}",
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 4 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 5 required cases failed: " + ", ".join(required_fail))
+    if phase4_pass != len(phase4):
+        failed = [rec["id"] for rec in phase4 if rec["status"] != "pass"]
+        raise SystemExit("Phase 4 required cases failed: " + ", ".join(failed))
     if phase3_pass != len(phase3):
         failed = [rec["id"] for rec in phase3 if rec["status"] != "pass"]
         raise SystemExit("Phase 3 required cases failed: " + ", ".join(failed))
@@ -362,7 +481,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase4(manifest)
+    gb_phase5(manifest)
     return 0
 
 
