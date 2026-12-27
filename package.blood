@@ -53,4 +53,5 @@ Package {
             libs: ["SDL3"]
         }
     }
+    deps: [Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
 }

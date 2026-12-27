@@ -33,8 +33,9 @@ pub fn len(buf: Buffer) -> u64 {
 }
 
 /// Record the current machine. Oldest states are dropped to stay within the bound.
+/// Snapshots omit the APU capture buffer so rewind memory stays bounded while audio is captured.
 pub fn push(mut buf: Buffer, m: gb.machine.Machine) {
-    let snap = gb.save.encode_state(m)
+    let snap = gb.save.encode_rewind_state(m)
     if buf.slots.len() < buf.cap {
         buf.slots.push(snap)
         buf.len = buf.slots.len()
@@ -56,9 +57,12 @@ pub fn restore(buf: Buffer, mut m: gb.machine.Machine, age: u64) -> () fails { E
         fail .Empty
     }
     let snap = buf.slots[slot_index(buf, age)].clone()
+    let capturing = gb.machine.audio_capturing(m)
+    let audio = gb.machine.audio_bytes(m)
     gb.save.decode_state(mut m, snap) catch {
         err => fail .BadState(err)
     }
+    gb.machine.restore_audio_capture(mut m, capturing, move audio)
 }
 
 pub fn error_text(err: Error) -> str {

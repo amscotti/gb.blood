@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 7 scoreboard writer."""
+"""Conformance runner and Phase 8 scoreboard writer."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -141,6 +142,10 @@ def phase7_required(case: dict) -> bool:
     return phase6_required(case)
 
 
+def phase8_required(case: dict) -> bool:
+    return phase7_required(case)
+
+
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
     results = []
     tmp = Path(tempfile.mkdtemp(prefix="acid2-oracle-"))
@@ -271,7 +276,7 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase7_required(case),
+        "required": phase8_required(case),
         "detail": detail,
     }
 
@@ -485,24 +490,18 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
     if rewind_fb.read_bytes() != earlier_fb.read_bytes():
         raise SystemExit("phase 6 rewind did not restore the earlier frame")
 
-    mcp = subprocess.run([str(GB), "--mcp"], text=True, capture_output=True, check=False)
-    mcp_text = ((mcp.stderr or "") + (mcp.stdout or "")).strip()
-    if mcp.returncode == 0 or "not implemented" not in mcp_text.lower():
-        raise SystemExit("MCP server did not fail loudly: " + mcp_text)
-
     result = {
         "save_state_roundtrip": True,
         "audio_roundtrip": True,
         "unknown_version_rejected": True,
         "rewind_restored_earlier_frame": True,
-        "mcp_fails_loudly": True,
         "save_frames": 8,
         "continue_frames": 12,
         "rewind_back": 3,
     }
     print(
         "phase 6 round-trip: save/load frames and audio match; "
-        "unknown version rejected; rewind restored frame 9; MCP fails loudly",
+        "unknown version rejected; rewind restored frame 9",
         flush=True,
     )
     return result
@@ -872,11 +871,6 @@ def desktop_frontend_gate(tmp: Path) -> dict:
     if int(stall_probe["audio_live"]) > int(stall_probe["audio_live_bound"]):
         raise SystemExit("phase 7 live audio buffer grew past its bound")
 
-    mcp = subprocess.run([str(GB), "--mcp"], text=True, capture_output=True, check=False)
-    mcp_text = ((mcp.stderr or "") + (mcp.stdout or "")).strip()
-    if mcp.returncode == 0 or "not implemented" not in mcp_text.lower():
-        raise SystemExit("MCP server did not fail loudly: " + mcp_text)
-
     result = {
         "window_opened": True,
         "integer_undistorted": True,
@@ -890,7 +884,6 @@ def desktop_frontend_gate(tmp: Path) -> dict:
         "gamepad": True,
         "controls_json": True,
         "audio_queue_bounded": True,
-        "mcp_fails_loudly": True,
         "sdl_version": 3004022,
         "integer_dest": [integer_probe["dest_w"], integer_probe["dest_h"]],
         "aspect_dest": [aspect_probe["dest_w"], aspect_probe["dest_h"]],
@@ -899,15 +892,357 @@ def desktop_frontend_gate(tmp: Path) -> dict:
     }
     print(
         "phase 7 desktop: window, fullscreen, integer/aspect scaling, drop, "
-        "Open dialog, keyboard, gamepad, controls.json, bounded audio; MCP fails loudly",
+        "Open dialog, keyboard, gamepad, controls.json, bounded audio",
         flush=True,
     )
     return result
 
 
-def gb_phase7(manifest: dict) -> dict:
+REQUIRED_MCP_TOOLS = (
+    "load",
+    "reset",
+    "step",
+    "input",
+    "memory_read",
+    "screenshot",
+    "audio_capture",
+    "save_state",
+    "load_state",
+)
+
+
+class McpClient:
+    def __init__(self) -> None:
+        self.proc = subprocess.Popen(
+            [str(GB), "--mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.next_id = 1
+
+    def close(self) -> None:
+        if self.proc.stdin:
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+    def notify(self, method: str, params: dict | None = None) -> None:
+        msg: dict = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+
+    def rpc(self, method: str, params: dict | None = None) -> dict:
+        msg: dict = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
+        self.next_id += 1
+        if params is not None:
+            msg["params"] = params
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            err = self.proc.stderr.read() if self.proc.stderr else ""
+            raise SystemExit("MCP server closed stdout: " + err)
+        reply = json.loads(line)
+        if "error" in reply:
+            raise SystemExit(f"MCP {method} failed: {reply['error']}")
+        return reply["result"]
+
+    def call(self, name: str, arguments: dict | None = None) -> dict:
+        result = self.rpc("tools/call", {"name": name, "arguments": arguments or {}})
+        if result.get("isError"):
+            text = ""
+            for item in result.get("content") or []:
+                if item.get("type") == "text":
+                    text += item.get("text") or ""
+            raise SystemExit(f"MCP tool {name} failed: {text}")
+        return result
+
+
+def mcp_handshake(client: McpClient) -> list[str]:
+    init = client.rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "gb-conform", "version": "0"},
+        },
+    )
+    if "protocolVersion" not in init:
+        raise SystemExit("MCP initialize did not return a protocol version")
+    client.notify("notifications/initialized")
+    listed = client.rpc("tools/list", {})
+    names = [tool["name"] for tool in listed.get("tools") or []]
+    missing = [name for name in REQUIRED_MCP_TOOLS if name not in names]
+    if missing:
+        raise SystemExit("MCP tools missing: " + ", ".join(missing))
+    return names
+
+
+def mcp_screenshot_rgb(client: McpClient, tmp: Path, stem: str) -> bytes:
+    shot = client.call("screenshot")
+    content = (shot.get("content") or [None])[0]
+    if not content or content.get("type") != "image" or content.get("mimeType") != "image/png":
+        raise SystemExit("MCP screenshot did not return a PNG image")
+    png_path = tmp / f"{stem}.mcp.png"
+    png_path.write_bytes(base64.b64decode(content["data"]))
+    return read_png_rgb(str(png_path))
+
+
+def mcp_acid2_gate(tmp: Path) -> dict:
+    results = []
+    cases = (
+        ("dmg-acid2-dmg", "dmg", ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb", ROOT / "conformance" / "roms" / "acid2" / "reference-dmg.png"),
+        ("dmg-acid2-cgb", "cgb", ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb", ROOT / "conformance" / "roms" / "acid2" / "reference-cgb.png"),
+        ("cgb-acid2-cgb", "cgb", ROOT / "conformance" / "roms" / "acid2" / "cgb-acid2.gbc", ROOT / "conformance" / "roms" / "acid2" / "reference.png"),
+    )
+    for stem, model, src, ref in cases:
+        rom = isolated_rom(src, tmp, "mcp-" + stem)
+        client = McpClient()
+        try:
+            mcp_handshake(client)
+            client.call("load", {"path": str(rom), "model": model})
+            client.call("step", {"frames": 300})
+            got = mcp_screenshot_rgb(client, tmp, stem)
+        finally:
+            client.close()
+        diffs = differing_pixels(got, read_png_rgb(str(ref)))
+        rec = {"id": stem, "model": model, "differing_pixels": diffs, "pixels": 23040, "ok": diffs == 0}
+        results.append(rec)
+        print(f"mcp acid2 {stem}: {diffs} differing pixels out of 23040", flush=True)
+        if diffs != 0:
+            raise SystemExit(f"MCP acid2 mismatch for {stem}: {diffs} pixels")
+    return {"cases": results}
+
+
+def mcp_control_gate(tmp: Path) -> dict:
+    src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
+    rom = isolated_rom(src, tmp, "mcp-control")
+    state = tmp / "mcp-state.bgb"
+    client = McpClient()
+    try:
+        names = mcp_handshake(client)
+        client.call("load", {"path": str(rom), "model": "dmg"})
+        client.call("input", {"buttons": 16})
+        mem = client.call("memory_read", {"address": 0xFF00, "length": 1})
+        text = mem["content"][0]["text"]
+        payload = json.loads(text)
+        if payload.get("hex") in (None, ""):
+            raise SystemExit("MCP memory_read returned no bytes")
+        client.call("memory_write", {"address": 0xC000, "value": 0x5A})
+        wrote = json.loads(client.call("memory_read", {"address": 0xC000, "length": 1})["content"][0]["text"])
+        if wrote.get("hex") != "5a":
+            raise SystemExit("MCP memory_write did not round-trip")
+        client.call("step", {"instructions": 8})
+        client.call("step", {"frames": 4})
+        before = mcp_screenshot_rgb(client, tmp, "mcp-before-save")
+        client.call("save_state", {"path": str(state)})
+        client.call("step", {"frames": 4})
+        client.call("load_state", {"path": str(state)})
+        after = mcp_screenshot_rgb(client, tmp, "mcp-after-load")
+        if before != after:
+            raise SystemExit("MCP save/load state did not restore the framebuffer")
+        audio = client.call("audio_capture", {"frames": 8})
+        audio_item = (audio.get("content") or [None])[0]
+        if not audio_item or audio_item.get("type") != "audio":
+            raise SystemExit("MCP audio_capture did not return audio")
+        wav = base64.b64decode(audio_item["data"])
+        if wav[:4] != b"RIFF" or len(wav) < 44:
+            raise SystemExit("MCP audio_capture did not return a WAV payload")
+        client.call("reset")
+        reset_shot = mcp_screenshot_rgb(client, tmp, "mcp-reset")
+        if len(reset_shot) != 160 * 144 * 3:
+            raise SystemExit("MCP reset screenshot has the wrong size")
+    finally:
+        client.close()
+    if not state.is_file() or state.read_bytes()[:4] != b"BGB1":
+        raise SystemExit("MCP save_state did not write a versioned .bgb container")
+    print("phase 8 MCP: load, reset, step, input, memory, screenshot, audio, save-state", flush=True)
+    return {"tools": names, "memory_roundtrip": True, "state_roundtrip": True, "audio_wav": True}
+
+
+def rss_kb(pid: int) -> int:
+    status = Path(f"/proc/{pid}/status").read_text()
+    for line in status.splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1])
+    raise SystemExit("could not read resident memory")
+
+
+def determinism_gate(tmp: Path) -> dict:
+    src = ROOT / "conformance" / "roms" / "blargg" / "dmg_sound.gb"
+    rom = isolated_rom(src, tmp, "phase8-determinism")
+    script = tmp / "phase8-input.txt"
+    script.write_text("0 0\n20 16\n40 0\n60 32\n80 0\n")
+    runs = []
+    for i in range(2):
+        fb = tmp / f"phase8-det-{i}.rgb"
+        audio = tmp / f"phase8-det-{i}.raw"
+        proc = run_gb(
+            [
+                "--model",
+                "dmg",
+                "--frames",
+                "90",
+                "--input",
+                str(script),
+                "--dump-fb",
+                str(fb),
+                "--dump-audio",
+                str(audio),
+                str(rom),
+            ]
+        )
+        if proc.returncode != 0:
+            raise SystemExit("phase 8 determinism run failed: " + ((proc.stderr or "") + (proc.stdout or "")).strip())
+        runs.append((fb.read_bytes(), audio.read_bytes()))
+    if runs[0][0] != runs[1][0]:
+        raise SystemExit("phase 8 determinism framebuffers differed")
+    if runs[0][1] != runs[1][1]:
+        raise SystemExit("phase 8 determinism audio captures differed")
+    if not runs[0][1]:
+        raise SystemExit("phase 8 determinism audio capture was empty")
+    print("phase 8 determinism: identical framebuffers and audio across two headless runs", flush=True)
+    return {"framebuffer_bytes": len(runs[0][0]), "audio_bytes": len(runs[0][1]), "identical": True}
+
+
+AUDIO_CAPTURE_BOUND = 48000 * 4 * 120
+MEMORY_GROWTH_LIMIT_KB = 32768
+
+
+def sample_headless_rss(args: list[str]) -> tuple[list[int], subprocess.CompletedProcess[str]]:
+    proc = subprocess.Popen(
+        [str(GB), "--headless", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    samples: list[int] = []
+    while proc.poll() is None:
+        try:
+            samples.append(rss_kb(proc.pid))
+        except (FileNotFoundError, ProcessLookupError, SystemExit):
+            break
+        time.sleep(0.05)
+    stdout, stderr = proc.communicate()
+    finished = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+    return samples, finished
+
+
+def rss_growth(samples: list[int]) -> tuple[int, int, int]:
+    if len(samples) < 8:
+        raise SystemExit("phase 8 memory run produced too few RSS samples")
+    warmup = samples[len(samples) // 4]
+    later = samples[len(samples) // 4 :]
+    peak = max(later)
+    return warmup, peak, peak - warmup
+
+
+def memory_stability_gate(tmp: Path) -> dict:
+    src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
+    rom = isolated_rom(src, tmp, "phase8-memory")
+    probe = tmp / "phase8-memory.json"
+    audio_probe = tmp / "phase8-memory-audio.json"
+    audio_path = tmp / "phase8-memory.raw"
+    idle_samples, idle_proc = sample_headless_rss(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "2400",
+            "--probe",
+            str(probe),
+            str(rom),
+        ]
+    )
+    if idle_proc.returncode != 0:
+        raise SystemExit(
+            "phase 8 memory run failed: " + ((idle_proc.stderr or "") + (idle_proc.stdout or "")).strip()
+        )
+    idle_warmup, idle_peak, idle_growth = rss_growth(idle_samples)
+    if idle_growth > 8192:
+        raise SystemExit(f"phase 8 resident memory grew by {idle_growth} KiB after warmup")
+    info = json.loads(probe.read_text())
+    if int(info["rewind_len"]) > int(info["rewind_cap"]):
+        raise SystemExit("phase 8 rewind buffer exceeded its bound")
+    if int(info["audio_live"]) > int(info["audio_live_bound"]):
+        raise SystemExit("phase 8 audio queue exceeded its bound")
+
+    audio_samples, audio_proc = sample_headless_rss(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "2400",
+            "--dump-audio",
+            str(audio_path),
+            "--probe",
+            str(audio_probe),
+            str(rom),
+        ]
+    )
+    if audio_proc.returncode != 0:
+        raise SystemExit(
+            "phase 8 audio memory run failed: "
+            + ((audio_proc.stderr or "") + (audio_proc.stdout or "")).strip()
+        )
+    audio_warmup, audio_peak, audio_growth = rss_growth(audio_samples)
+    if audio_growth > MEMORY_GROWTH_LIMIT_KB:
+        raise SystemExit(
+            f"phase 8 audio-capture resident memory grew by {audio_growth} KiB after warmup"
+        )
+    if not audio_path.is_file() or audio_path.stat().st_size == 0:
+        raise SystemExit("phase 8 audio memory run wrote no capture")
+    audio_info = json.loads(audio_probe.read_text())
+    if int(audio_info["rewind_len"]) > int(audio_info["rewind_cap"]):
+        raise SystemExit("phase 8 audio rewind buffer exceeded its bound")
+    if int(audio_info["audio_len"]) <= 0:
+        raise SystemExit("phase 8 audio memory run captured no PCM")
+    if int(audio_info["audio_len"]) > AUDIO_CAPTURE_BOUND:
+        raise SystemExit("phase 8 audio capture exceeded its bound")
+    if int(audio_info["audio_live"]) > int(audio_info["audio_live_bound"]):
+        raise SystemExit("phase 8 audio queue exceeded its bound")
+    print(
+        f"phase 8 memory: RSS warmup {idle_warmup} KiB, peak {idle_peak} KiB, growth {idle_growth} KiB; "
+        f"rewind {info['rewind_len']}/{info['rewind_cap']}",
+        flush=True,
+    )
+    print(
+        f"phase 8 audio memory: RSS warmup {audio_warmup} KiB, peak {audio_peak} KiB, "
+        f"growth {audio_growth} KiB; capture {audio_info['audio_len']} bytes; "
+        f"rewind {audio_info['rewind_len']}/{audio_info['rewind_cap']}",
+        flush=True,
+    )
+    return {
+        "samples": len(idle_samples),
+        "rss_warmup_kb": idle_warmup,
+        "rss_peak_kb": idle_peak,
+        "rss_growth_kb": idle_growth,
+        "rewind_len": info["rewind_len"],
+        "rewind_cap": info["rewind_cap"],
+        "audio_live": info["audio_live"],
+        "audio_live_bound": info["audio_live_bound"],
+        "audio_samples": len(audio_samples),
+        "audio_rss_warmup_kb": audio_warmup,
+        "audio_rss_peak_kb": audio_peak,
+        "audio_rss_growth_kb": audio_growth,
+        "audio_len": audio_info["audio_len"],
+        "audio_rewind_len": audio_info["rewind_len"],
+        "audio_rewind_cap": audio_info["rewind_cap"],
+    }
+
+
+def gb_phase8(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase7-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase8-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -934,10 +1269,16 @@ def gb_phase7(manifest: dict) -> dict:
     audio = compare_audio(manifest, tmp)
     roundtrip = save_and_rewind_roundtrip(tmp)
     desktop = desktop_frontend_gate(tmp)
+    mcp_acid2 = mcp_acid2_gate(tmp)
+    mcp_control = mcp_control_gate(tmp)
+    determinism = determinism_gate(tmp)
+    memory = memory_stability_gate(tmp)
     phase6 = [rec for rec in cases if phase6_required(rec)]
     phase6_pass = sum(1 for rec in phase6 if rec["status"] == "pass")
+    phase7 = [rec for rec in cases if phase7_required(rec)]
+    phase7_pass = sum(1 for rec in phase7 if rec["status"] == "pass")
     scoreboard = {
-        "phase": 7,
+        "phase": 8,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
@@ -952,35 +1293,40 @@ def gb_phase7(manifest: dict) -> dict:
         "phase5_passing": phase5_pass,
         "phase6_required": len(phase6),
         "phase6_passing": phase6_pass,
-        "phase7_required": len(required),
-        "phase7_passing": required_pass,
-        "phase7_failing": required_fail,
+        "phase7_required": len(phase7),
+        "phase7_passing": phase7_pass,
+        "phase8_required": len(required),
+        "phase8_passing": required_pass,
+        "phase8_failing": required_fail,
         "oracle_exceptions": exceptions,
         "oracle_exception_results": exception_results,
         "audio": audio,
         "roundtrip": roundtrip,
         "desktop": desktop,
+        "mcp_acid2": mcp_acid2,
+        "mcp": mcp_control,
+        "determinism": determinism,
+        "memory": memory,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-7.json"
-    md_path = REPORTS / "phase-7.md"
+    json_path = REPORTS / "phase-8.json"
+    md_path = REPORTS / "phase-8.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     exception_bits = []
     for rec in exception_results:
         exception_bits.append(f"{rec['id']} ({rec['status']}: {rec['detail']})")
     lines = [
-        "# Phase 7 scoreboard",
+        "# Phase 8 scoreboard",
         "",
-        "Phase 7 implements the SDL3 3.4.22 desktop front end: a resizable",
-        "window, fullscreen, integer and aspect-preserving scaling, drag-and-drop",
-        "and an Open dialog, keyboard and gamepad input, `controls.json`",
-        "remapping, and a bounded audio queue. The emulation core stays free of",
-        "SDL calls and headless-capable. Earlier CPU, cartridge, PPU, CGB, APU,",
-        "and save gates remain required. Known SameSuite oracle exceptions stay",
-        "reported separately and are not treated as passes. MCP still fails",
-        "loudly. CGB mode targets revision E, matching the SameBoy oracle.",
-        "`boot_div-cgb0` stays excluded.",
+        "Phase 8 implements the MCP server for headless observation and control,",
+        "then finishes determinism, memory stability, and release polish. An MCP",
+        "client can load a ROM, reset, step frames or instructions, set buttons,",
+        "read memory, capture a screenshot or audio, and save or load state.",
+        "Earlier CPU, cartridge, PPU, CGB, APU, save, and SDL3 gates remain",
+        "required. Known SameSuite oracle exceptions stay reported separately",
+        "and are not treated as passes. CGB mode targets revision E, matching",
+        "the SameBoy oracle. `boot_div-cgb0` stays excluded.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
@@ -991,13 +1337,18 @@ def gb_phase7(manifest: dict) -> dict:
         f"- Phase 5 required: {scoreboard['phase5_passing']}/{scoreboard['phase5_required']}",
         f"- Phase 6 required: {scoreboard['phase6_passing']}/{scoreboard['phase6_required']}",
         f"- Phase 7 required: {scoreboard['phase7_passing']}/{scoreboard['phase7_required']}",
+        f"- Phase 8 required: {scoreboard['phase8_passing']}/{scoreboard['phase8_required']}",
         f"- Known oracle exceptions (reported separately): {', '.join(exception_bits)}",
         f"- Audio: rms {audio['rms']:.3f} / {audio['rms_max']:.3f}, max_abs {audio['max_abs']} / {audio['max_abs_limit']}",
         "- Save/load round-trip: frames and audio match an uninterrupted run",
         "- Unknown `.bgb` version: rejected",
         "- Rewind: restored the earlier frame from the ring buffer",
         "- SDL3 desktop: window, fullscreen, both scaling modes, drop, Open dialog, keyboard, gamepad, controls.json, bounded audio",
-        "- MCP: fails loudly",
+        "- MCP: load, reset, step, input, memory read, screenshot, audio capture, save-state",
+        "- MCP acid2: dmg-acid2 and cgb-acid2 match the reference images",
+        "- Determinism: identical framebuffers and audio across repeated headless runs",
+        f"- Memory: RSS growth {memory['rss_growth_kb']} KiB after warmup; rewind {memory['rewind_len']}/{memory['rewind_cap']}",
+        f"- Audio memory: RSS growth {memory['audio_rss_growth_kb']} KiB after warmup; capture {memory['audio_len']} bytes; rewind {memory['audio_rewind_len']}/{memory['audio_rewind_cap']}",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -1012,7 +1363,8 @@ def gb_phase7(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 7 required passing: {required_pass}/{len(required)}; "
+        f"Phase 8 required passing: {required_pass}/{len(required)}; "
+        f"Phase 7 required passing: {phase7_pass}/{len(phase7)}; "
         f"Phase 6 required passing: {phase6_pass}/{len(phase6)}; "
         f"Phase 5 required passing: {phase5_pass}/{len(phase5)}; "
         f"Phase 4 required passing: {phase4_pass}/{len(phase4)}; "
@@ -1022,7 +1374,10 @@ def gb_phase7(manifest: dict) -> dict:
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 7 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 8 required cases failed: " + ", ".join(required_fail))
+    if phase7_pass != len(phase7):
+        failed = [rec["id"] for rec in phase7 if rec["status"] != "pass"]
+        raise SystemExit("Phase 7 required cases failed: " + ", ".join(failed))
     if phase6_pass != len(phase6):
         failed = [rec["id"] for rec in phase6 if rec["status"] != "pass"]
         raise SystemExit("Phase 6 required cases failed: " + ", ".join(failed))
@@ -1066,7 +1421,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase7(manifest)
+    gb_phase8(manifest)
     return 0
 
 

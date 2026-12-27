@@ -308,7 +308,3 @@ test "MBC5 RAM enable and disable are enforced" {
 test "gb version text is stable" {
     assert gb.version_text() == "gb 0.0.0\n"
 }
-
-test "unimplemented MCP message is explicit" {
-    assert gb.mcp_not_implemented_text().contains("not implemented")
-}

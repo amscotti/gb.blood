@@ -70,9 +70,7 @@ const CGB_COMPAT_PALETTES: [u8; 256] = [
 @derive(Copy, Eq, Show)
 pub enum Error {
     IllegalOpcode { pc: u16, opcode: u8 },
-    CgbNotImplemented,
-    DesktopNotImplemented,
-    McpNotImplemented
+    CgbOnlyCartridge
 }
 
 pub struct Machine {
@@ -304,7 +302,7 @@ pub fn boot(move cart: gb.cartridge.Cartridge) -> Machine fails { Error } {
 /// Boot a DMG or CGB machine in the documented post-boot state.
 pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails { Error } {
     if !cgb && cart.header.cgb_flag == 0xc0 {
-        fail .CgbNotImplemented
+        fail .CgbOnlyCartridge
     }
     let native = cgb && (cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0)
     let b_reg = if cgb && !native { cgb_boot_b(cart) } else if cgb { 0 } else { 0 }
@@ -426,6 +424,15 @@ pub fn audio_capturing(m: Machine) -> bool {
 
 pub fn audio_bytes(m: Machine) -> Vec<u8> {
     gb.apu.audio_bytes(m.apu)
+}
+
+pub fn audio_len(m: Machine) -> u64 {
+    gb.apu.audio_len(m.apu)
+}
+
+/// Restore capture flag and PCM after a rewind decode that omitted the buffer.
+pub fn restore_audio_capture(mut m: Machine, on: bool, move audio: Vec<u8>) {
+    gb.apu.restore_capture(mut m.apu, on, move audio)
 }
 
 pub fn set_audio_live(mut m: Machine, on: bool) {
@@ -1914,14 +1921,21 @@ pub fn wake_halt(mut m: Machine) {
 pub fn error_text(err: Error) -> str {
     match err {
         .IllegalOpcode { pc, opcode } => "illegal opcode $opcode at $pc",
-        .CgbNotImplemented => "CGB mode is not implemented yet",
-        .DesktopNotImplemented => "desktop front end is not implemented yet",
-        .McpNotImplemented => "MCP server is not implemented yet"
+        .CgbOnlyCartridge => "CGB-only cartridge cannot run in DMG mode"
     }
 }
 
 /// Encode CPU, bus, mapper, PPU, APU, timer, and RTC state.
 pub fn encode_state(m: Machine) -> Vec<u8> {
+    encode_machine(m, true)
+}
+
+/// Encode machine state for rewind without cloning the APU capture buffer.
+pub fn encode_rewind_state(m: Machine) -> Vec<u8> {
+    encode_machine(m, false)
+}
+
+priv fn encode_machine(m: Machine, include_capture_audio: bool) -> Vec<u8> {
     let out: Vec<u8> = []
     gb.codec.put_bool(mut out, m.hw_cgb)
     gb.codec.put_bool(mut out, m.cgb_mode)
@@ -1948,7 +1962,11 @@ pub fn encode_state(m: Machine) -> Vec<u8> {
     gb.codec.put_vec(mut out, m.oam)
     gb.codec.put_vec(mut out, m.hram)
     gb.codec.put_vec(mut out, m.io)
-    gb.apu.encode(m.apu, mut out)
+    if include_capture_audio {
+        gb.apu.encode(m.apu, mut out)
+    } else {
+        gb.apu.encode_rewind(m.apu, mut out)
+    }
     gb.codec.put_u8(mut out, m.ie)
     gb.codec.put_u16(mut out, m.div)
     gb.codec.put_u8(mut out, m.tima)
