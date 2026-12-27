@@ -1,0 +1,75 @@
+namespace gb
+
+priv fn mcp_blank_rom() -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "MCPROM"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+test "input script applies the last buttons at a frame" {
+    let events = gb.input.parse("0 0\n10 16\n20 0x00\n")?
+    assert gb.input.buttons_at(events, 0) == 0
+    assert gb.input.buttons_at(events, 10) == 16
+    assert gb.input.buttons_at(events, 25) == 0
+}
+
+test "malformed input script fails loudly" {
+    let message = try {
+        let _ = gb.input.parse("nope\n")?
+        ""
+    } catch {
+        err => gb.input.error_text(err)
+    }
+    assert message.contains("malformed")
+}
+
+test "PNG screenshot starts with the PNG signature" {
+    let rgb = Vec.filled(160 * 144 * 3, 0u8)
+    let png = gb.png.encode_rgb(rgb)
+    assert png.len() > 8
+    assert png.byte(0) == 0x89
+    assert png.byte(1) == 0x50
+    assert png.byte(2) == 0x4e
+    assert png.byte(3) == 0x47
+}
+
+test "base64 encodes a short buffer" {
+    let data: Vec<u8> = [0x4d, 0x61, 0x6e]
+    assert gb.png.base64(data) == "TWFu"
+}
+
+test "WAV capture wraps PCM with a RIFF header" {
+    let pcm = Vec.filled(8, 0u8)
+    let wav = gb.png.wav_from_pcm(pcm)
+    assert wav.byte(0) == 0x52
+    assert wav.byte(1) == 0x49
+    assert wav.byte(2) == 0x46
+    assert wav.byte(3) == 0x46
+    assert wav.len() == 44 + 8
+}
+
+test "headless input changes the joypad" {
+    let cart = gb.cartridge.load(mcp_blank_rom())?
+    let m = gb.machine.boot(cart)?
+    gb.machine.set_buttons(mut m, 0x10)
+    assert gb.machine.buttons(m) == 0x10
+}
+
+test "rewind stays within its configured bound" {
+    let cart = gb.cartridge.load(mcp_blank_rom())?
+    let m = gb.machine.boot(cart)?
+    let rewind = gb.rewind.create(4)
+    let i: u64 = 0
+    while i < 10 {
+        gb.rewind.push(mut rewind, m)
+        i += 1
+    }
+    assert gb.rewind.len(rewind) == 4
+    assert gb.rewind.capacity(rewind) == 4
+}

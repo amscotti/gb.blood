@@ -4,10 +4,6 @@ pub fn version_text() -> str {
     "gb 0.0.0\n"
 }
 
-pub fn mcp_not_implemented_text() -> str {
-    "MCP server is not implemented yet\n"
-}
-
 priv fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out(text)?
@@ -39,7 +35,9 @@ struct HeadlessOpts {
     dump_audio: str,
     load_state: str,
     save_state: str,
-    rewind_back: u64
+    rewind_back: u64,
+    input_path: str,
+    probe_path: str
 }
 
 priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
@@ -71,7 +69,7 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
     }
     if !use_cgb && cart.header.cgb_flag == 0xc0 {
-        return write_err("CGB mode is not implemented yet\n")
+        return write_err("CGB-only cartridge cannot run in DMG mode\n")
     }
     let machine = if use_cgb {
         gb.machine.boot_model(cart, true)?
@@ -95,8 +93,19 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
     if opts.dump_audio != "" && !gb.machine.audio_capturing(machine) {
         gb.machine.set_audio_capture(mut machine, true)
     }
+    let script = if opts.input_path == "" {
+        []
+    } else {
+        gb.input.load_file(opts.input_path) catch {
+            err => {
+                let msg = gb.input.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+    }
     let rewind = gb.rewind.create(120)
     let seen_frames = machine.frames
+    gb.machine.set_buttons(mut machine, gb.input.buttons_at(script, machine.frames))
     while machine.frames < target {
         gb.cpu.step(mut machine) catch {
             err => {
@@ -107,12 +116,16 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         if machine.frames != seen_frames {
             gb.rewind.push(mut rewind, machine)
             seen_frames = machine.frames
+            gb.machine.set_buttons(mut machine, gb.input.buttons_at(script, machine.frames))
             if gb.rewind.len(rewind) > gb.rewind.capacity(rewind) {
                 return write_err("rewind buffer exceeded its bound\n")
             }
         }
         if machine.cycles > target * 70224 * 8 + 2000000 {
             return write_err("emulation exceeded cycle budget\n")
+        }
+        if gb.machine.audio_capturing(machine) && gb.machine.audio_bytes(machine).len() > 48000 * 4 * 120 {
+            return write_err("audio capture exceeded its bound\n")
         }
     }
     if opts.rewind_back > 0 {
@@ -147,6 +160,29 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
                 let msg = gb.save.error_text(err)
                 return write_err("$msg\n")
             }
+        }
+    }
+    if opts.probe_path != "" {
+        let probe = ""
+        probe.push("{\"frames\":")
+        probe.push_u64(machine.frames)
+        probe.push(",\"cycles\":")
+        probe.push_u64(machine.cycles)
+        probe.push(",\"rewind_len\":")
+        probe.push_u64(gb.rewind.len(rewind))
+        probe.push(",\"rewind_cap\":")
+        probe.push_u64(gb.rewind.capacity(rewind))
+        probe.push(",\"audio_len\":")
+        probe.push_u64(gb.machine.audio_bytes(machine).len())
+        probe.push(",\"audio_live\":")
+        probe.push_u64(gb.machine.audio_live_len(machine))
+        probe.push(",\"audio_live_bound\":")
+        probe.push_u64(gb.machine.audio_live_bound())
+        probe.push(",\"buttons\":")
+        probe.push_u64(gb.machine.buttons(machine).to_u64())
+        probe.push("}\n")
+        std.sys.write_text(opts.probe_path, probe) catch {
+            std.sys.IoError { .. } => return write_err("failed to write probe\n")
         }
     }
     if gb.cartridge.has_battery(machine.cart) {
@@ -330,19 +366,20 @@ priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.
     0
 }
 
-/// Phase 7 entry point: `--version` succeeds; `gb <rom>` opens the SDL3 desktop front end; `--headless` runs without a window.
+/// Phase 8 entry point: `--version` succeeds; `gb <rom>` opens the SDL3 desktop front end; `--headless` runs without a window; `--mcp` serves MCP on stdio.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     provide { gb.sdl.Sys } {
     let args = std.os.args()
     if args.len() == 0 {
-        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] <rom>\n")
+        return write_err("usage: gb --version | gb --mcp | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] [--input PATH] [--probe PATH] <rom>\n")
     }
     let first = args[0].clone()
     if first == "--version" {
         return write_out(version_text())
     }
     if first == "--mcp" {
-        return write_err(mcp_not_implemented_text())
+        let status = gb.mcp.run()
+        return status
     }
     if first == "--headless" {
         let frames: u64 = 600
@@ -352,6 +389,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         let load_state = ""
         let save_state = ""
         let rewind_back: u64 = 0
+        let input_path = ""
+        let probe_path = ""
         let model = ""
         let rom = ""
         let i: u64 = 1
@@ -405,6 +444,18 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     return write_err("missing --model value\n")
                 }
                 model = args[i].clone()
+            } else if arg == "--input" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --input value\n")
+                }
+                input_path = args[i].clone()
+            } else if arg == "--probe" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --probe value\n")
+                }
+                probe_path = args[i].clone()
             } else if arg.starts_with("-") {
                 return write_err("unknown option: $arg\n")
             } else {
@@ -424,7 +475,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
             dump_audio,
             load_state,
             save_state,
-            rewind_back
+            rewind_back,
+            input_path,
+            probe_path
         })
     }
     run_desktop(args)

@@ -89,9 +89,7 @@ test "illegal opcodes fail loudly rather than acting as NOP" {
             false
         } catch {
             gb.machine.Error.IllegalOpcode { opcode: got, .. } => got == opcode,
-            gb.machine.Error.CgbNotImplemented => false,
-            gb.machine.Error.DesktopNotImplemented => false,
-            gb.machine.Error.McpNotImplemented => false
+            gb.machine.Error.CgbOnlyCartridge => false
         }
         assert failed
         assert m.pc == 0x0101
@@ -222,14 +220,8 @@ test "CGB-only cartridges fail loudly" {
         gb.machine.boot(cart)?
         false
     } catch {
-        gb.machine.Error.CgbNotImplemented => true,
-        gb.machine.Error.IllegalOpcode { .. } => false,
-        gb.machine.Error.DesktopNotImplemented => false,
-        gb.machine.Error.McpNotImplemented => false
+        gb.machine.Error.CgbOnlyCartridge => true,
+        gb.machine.Error.IllegalOpcode { .. } => false
     }
     assert rejected
-}
-
-test "unimplemented MCP message is explicit" {
-    assert gb.mcp_not_implemented_text().contains("not implemented")
 }
