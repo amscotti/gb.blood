@@ -390,6 +390,10 @@ pub fn set_capture(mut a: Apu, on: bool) {
     }
 }
 
+pub fn capturing(a: Apu) -> bool {
+    a.capture
+}
+
 pub fn audio_bytes(a: Apu) -> Vec<u8> {
     a.audio.clone()
 }
@@ -1369,5 +1373,265 @@ pub fn write(mut a: Apu, reg: u8, value: u8, div: u16, double_speed: bool) {
         0x24 => a.nr50 = value,
         0x25 => a.nr51 = value,
         _ => ()
+    }
+}
+
+priv fn put_square(ch: Square, mut out: Vec<u8>) {
+    gb.codec.put_bool(mut out, ch.enabled)
+    gb.codec.put_bool(mut out, ch.dac)
+    gb.codec.put_u16(mut out, ch.length)
+    gb.codec.put_bool(mut out, ch.length_enable)
+    gb.codec.put_u8(mut out, ch.volume)
+    gb.codec.put_u8(mut out, ch.env_volume)
+    gb.codec.put_bool(mut out, ch.env_dir)
+    gb.codec.put_u8(mut out, ch.env_period)
+    gb.codec.put_u8(mut out, ch.env_timer)
+    gb.codec.put_u8(mut out, ch.duty)
+    gb.codec.put_u8(mut out, ch.duty_pos)
+    gb.codec.put_bool(mut out, ch.duty_out)
+    gb.codec.put_u16(mut out, ch.freq)
+    gb.codec.put_u16(mut out, ch.timer)
+    gb.codec.put_u8(mut out, ch.sample)
+    gb.codec.put_u8(mut out, ch.delay)
+    gb.codec.put_bool(mut out, ch.suppressed)
+    gb.codec.put_bool(mut out, ch.env_clock)
+    gb.codec.put_bool(mut out, ch.env_locked)
+    gb.codec.put_u8(mut out, ch.reload_hold)
+}
+
+priv fn get_square(mut r: gb.codec.Reader) -> Square fails { gb.codec.Error } {
+    Square {
+        enabled: gb.codec.get_bool(mut r)?,
+        dac: gb.codec.get_bool(mut r)?,
+        length: gb.codec.get_u16(mut r)?,
+        length_enable: gb.codec.get_bool(mut r)?,
+        volume: gb.codec.get_u8(mut r)?,
+        env_volume: gb.codec.get_u8(mut r)?,
+        env_dir: gb.codec.get_bool(mut r)?,
+        env_period: gb.codec.get_u8(mut r)?,
+        env_timer: gb.codec.get_u8(mut r)?,
+        duty: gb.codec.get_u8(mut r)?,
+        duty_pos: gb.codec.get_u8(mut r)?,
+        duty_out: gb.codec.get_bool(mut r)?,
+        freq: gb.codec.get_u16(mut r)?,
+        timer: gb.codec.get_u16(mut r)?,
+        sample: gb.codec.get_u8(mut r)?,
+        delay: gb.codec.get_u8(mut r)?,
+        suppressed: gb.codec.get_bool(mut r)?,
+        env_clock: gb.codec.get_bool(mut r)?,
+        env_locked: gb.codec.get_bool(mut r)?,
+        reload_hold: gb.codec.get_u8(mut r)?
+    }
+}
+
+priv fn put_wave_ch(ch: Wave, mut out: Vec<u8>) {
+    gb.codec.put_bool(mut out, ch.enabled)
+    gb.codec.put_bool(mut out, ch.dac)
+    gb.codec.put_u16(mut out, ch.length)
+    gb.codec.put_bool(mut out, ch.length_enable)
+    gb.codec.put_u8(mut out, ch.volume_code)
+    gb.codec.put_u16(mut out, ch.freq)
+    gb.codec.put_u16(mut out, ch.timer)
+    gb.codec.put_u8(mut out, ch.pos)
+    gb.codec.put_u8(mut out, ch.sample)
+    gb.codec.put_bool(mut out, ch.just_read)
+    gb.codec.put_bool(mut out, ch.started)
+}
+
+priv fn get_wave_ch(mut r: gb.codec.Reader) -> Wave fails { gb.codec.Error } {
+    Wave {
+        enabled: gb.codec.get_bool(mut r)?,
+        dac: gb.codec.get_bool(mut r)?,
+        length: gb.codec.get_u16(mut r)?,
+        length_enable: gb.codec.get_bool(mut r)?,
+        volume_code: gb.codec.get_u8(mut r)?,
+        freq: gb.codec.get_u16(mut r)?,
+        timer: gb.codec.get_u16(mut r)?,
+        pos: gb.codec.get_u8(mut r)?,
+        sample: gb.codec.get_u8(mut r)?,
+        just_read: gb.codec.get_bool(mut r)?,
+        started: gb.codec.get_bool(mut r)?
+    }
+}
+
+priv fn put_noise(ch: Noise, mut out: Vec<u8>) {
+    gb.codec.put_bool(mut out, ch.enabled)
+    gb.codec.put_bool(mut out, ch.dac)
+    gb.codec.put_u16(mut out, ch.length)
+    gb.codec.put_bool(mut out, ch.length_enable)
+    gb.codec.put_u8(mut out, ch.volume)
+    gb.codec.put_u8(mut out, ch.env_volume)
+    gb.codec.put_bool(mut out, ch.env_dir)
+    gb.codec.put_u8(mut out, ch.env_period)
+    gb.codec.put_u8(mut out, ch.env_timer)
+    gb.codec.put_u8(mut out, ch.clock_shift)
+    gb.codec.put_bool(mut out, ch.width7)
+    gb.codec.put_u8(mut out, ch.divisor)
+    gb.codec.put_u32(mut out, ch.timer)
+    gb.codec.put_u16(mut out, ch.lfsr)
+    gb.codec.put_u8(mut out, ch.sample)
+    gb.codec.put_bool(mut out, ch.env_clock)
+    gb.codec.put_bool(mut out, ch.env_locked)
+    gb.codec.put_u16(mut out, ch.counter)
+    gb.codec.put_u8(mut out, ch.alignment)
+    gb.codec.put_bool(mut out, ch.did_step)
+    gb.codec.put_bool(mut out, ch.counter_active)
+}
+
+priv fn get_noise(mut r: gb.codec.Reader) -> Noise fails { gb.codec.Error } {
+    Noise {
+        enabled: gb.codec.get_bool(mut r)?,
+        dac: gb.codec.get_bool(mut r)?,
+        length: gb.codec.get_u16(mut r)?,
+        length_enable: gb.codec.get_bool(mut r)?,
+        volume: gb.codec.get_u8(mut r)?,
+        env_volume: gb.codec.get_u8(mut r)?,
+        env_dir: gb.codec.get_bool(mut r)?,
+        env_period: gb.codec.get_u8(mut r)?,
+        env_timer: gb.codec.get_u8(mut r)?,
+        clock_shift: gb.codec.get_u8(mut r)?,
+        width7: gb.codec.get_bool(mut r)?,
+        divisor: gb.codec.get_u8(mut r)?,
+        timer: gb.codec.get_u32(mut r)?,
+        lfsr: gb.codec.get_u16(mut r)?,
+        sample: gb.codec.get_u8(mut r)?,
+        env_clock: gb.codec.get_bool(mut r)?,
+        env_locked: gb.codec.get_bool(mut r)?,
+        counter: gb.codec.get_u16(mut r)?,
+        alignment: gb.codec.get_u8(mut r)?,
+        did_step: gb.codec.get_bool(mut r)?,
+        counter_active: gb.codec.get_bool(mut r)?
+    }
+}
+
+/// Encode the full APU state.
+pub fn encode(a: Apu, mut out: Vec<u8>) {
+    gb.codec.put_bool(mut out, a.enabled)
+    gb.codec.put_bool(mut out, a.cgb)
+    gb.codec.put_u8(mut out, a.nr10)
+    gb.codec.put_u8(mut out, a.nr11)
+    gb.codec.put_u8(mut out, a.nr12)
+    gb.codec.put_u8(mut out, a.nr13)
+    gb.codec.put_u8(mut out, a.nr14)
+    gb.codec.put_u8(mut out, a.nr21)
+    gb.codec.put_u8(mut out, a.nr22)
+    gb.codec.put_u8(mut out, a.nr23)
+    gb.codec.put_u8(mut out, a.nr24)
+    gb.codec.put_u8(mut out, a.nr30)
+    gb.codec.put_u8(mut out, a.nr31)
+    gb.codec.put_u8(mut out, a.nr32)
+    gb.codec.put_u8(mut out, a.nr33)
+    gb.codec.put_u8(mut out, a.nr34)
+    gb.codec.put_u8(mut out, a.nr41)
+    gb.codec.put_u8(mut out, a.nr42)
+    gb.codec.put_u8(mut out, a.nr43)
+    gb.codec.put_u8(mut out, a.nr44)
+    gb.codec.put_u8(mut out, a.nr50)
+    gb.codec.put_u8(mut out, a.nr51)
+    gb.codec.put_vec(mut out, a.wave)
+    put_square(a.ch1, mut out)
+    put_square(a.ch2, mut out)
+    put_wave_ch(a.ch3, mut out)
+    put_noise(a.ch4, mut out)
+    gb.codec.put_u8(mut out, a.frame_step)
+    gb.codec.put_u8(mut out, a.sweep_period)
+    gb.codec.put_u8(mut out, a.sweep_timer)
+    gb.codec.put_u8(mut out, a.sweep_shift)
+    gb.codec.put_bool(mut out, a.sweep_negate)
+    gb.codec.put_u16(mut out, a.sweep_shadow)
+    gb.codec.put_bool(mut out, a.sweep_enabled)
+    gb.codec.put_bool(mut out, a.sweep_negate_calc)
+    gb.codec.put_u16(mut out, a.sweep_calc_delay)
+    gb.codec.put_bool(mut out, a.sweep_calc_negate)
+    gb.codec.put_u8(mut out, a.skip_div)
+    gb.codec.put_u8(mut out, a.div_divider)
+    gb.codec.put_bool(mut out, a.speed_half)
+    gb.codec.put_bool(mut out, a.lf_half)
+    gb.codec.put_bool(mut out, a.lf_div)
+    gb.codec.put_bool(mut out, a.double_speed)
+    gb.codec.put_bool(mut out, a.noise_bg)
+    gb.codec.put_u8(mut out, a.pending_env)
+    gb.codec.put_u64(mut out, a.sample_acc)
+    gb.codec.put_bool(mut out, a.capture)
+    gb.codec.put_vec(mut out, a.audio)
+}
+
+/// Decode the full APU state.
+pub fn decode(mut r: gb.codec.Reader) -> Apu fails { gb.codec.Error } {
+    let enabled = gb.codec.get_bool(mut r)?
+    let cgb = gb.codec.get_bool(mut r)?
+    let nr10 = gb.codec.get_u8(mut r)?
+    let nr11 = gb.codec.get_u8(mut r)?
+    let nr12 = gb.codec.get_u8(mut r)?
+    let nr13 = gb.codec.get_u8(mut r)?
+    let nr14 = gb.codec.get_u8(mut r)?
+    let nr21 = gb.codec.get_u8(mut r)?
+    let nr22 = gb.codec.get_u8(mut r)?
+    let nr23 = gb.codec.get_u8(mut r)?
+    let nr24 = gb.codec.get_u8(mut r)?
+    let nr30 = gb.codec.get_u8(mut r)?
+    let nr31 = gb.codec.get_u8(mut r)?
+    let nr32 = gb.codec.get_u8(mut r)?
+    let nr33 = gb.codec.get_u8(mut r)?
+    let nr34 = gb.codec.get_u8(mut r)?
+    let nr41 = gb.codec.get_u8(mut r)?
+    let nr42 = gb.codec.get_u8(mut r)?
+    let nr43 = gb.codec.get_u8(mut r)?
+    let nr44 = gb.codec.get_u8(mut r)?
+    let nr50 = gb.codec.get_u8(mut r)?
+    let nr51 = gb.codec.get_u8(mut r)?
+    let wave = gb.codec.get_vec(mut r)?
+    if wave.len() != 16 {
+        fail .BadValue
+    }
+    Apu {
+        enabled,
+        cgb,
+        nr10,
+        nr11,
+        nr12,
+        nr13,
+        nr14,
+        nr21,
+        nr22,
+        nr23,
+        nr24,
+        nr30,
+        nr31,
+        nr32,
+        nr33,
+        nr34,
+        nr41,
+        nr42,
+        nr43,
+        nr44,
+        nr50,
+        nr51,
+        wave,
+        ch1: get_square(mut r)?,
+        ch2: get_square(mut r)?,
+        ch3: get_wave_ch(mut r)?,
+        ch4: get_noise(mut r)?,
+        frame_step: gb.codec.get_u8(mut r)?,
+        sweep_period: gb.codec.get_u8(mut r)?,
+        sweep_timer: gb.codec.get_u8(mut r)?,
+        sweep_shift: gb.codec.get_u8(mut r)?,
+        sweep_negate: gb.codec.get_bool(mut r)?,
+        sweep_shadow: gb.codec.get_u16(mut r)?,
+        sweep_enabled: gb.codec.get_bool(mut r)?,
+        sweep_negate_calc: gb.codec.get_bool(mut r)?,
+        sweep_calc_delay: gb.codec.get_u16(mut r)?,
+        sweep_calc_negate: gb.codec.get_bool(mut r)?,
+        skip_div: gb.codec.get_u8(mut r)?,
+        div_divider: gb.codec.get_u8(mut r)?,
+        speed_half: gb.codec.get_bool(mut r)?,
+        lf_half: gb.codec.get_bool(mut r)?,
+        lf_div: gb.codec.get_bool(mut r)?,
+        double_speed: gb.codec.get_bool(mut r)?,
+        noise_bg: gb.codec.get_bool(mut r)?,
+        pending_env: gb.codec.get_u8(mut r)?,
+        sample_acc: gb.codec.get_u64(mut r)?,
+        capture: gb.codec.get_bool(mut r)?,
+        audio: gb.codec.get_vec(mut r)?
     }
 }

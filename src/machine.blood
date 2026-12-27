@@ -418,6 +418,10 @@ pub fn set_audio_capture(mut m: Machine, on: bool) {
     gb.apu.set_capture(mut m.apu, on)
 }
 
+pub fn audio_capturing(m: Machine) -> bool {
+    gb.apu.capturing(m.apu)
+}
+
 pub fn audio_bytes(m: Machine) -> Vec<u8> {
     gb.apu.audio_bytes(m.apu)
 }
@@ -1846,4 +1850,188 @@ pub fn error_text(err: Error) -> str {
         .DesktopNotImplemented => "desktop front end is not implemented yet",
         .McpNotImplemented => "MCP server is not implemented yet"
     }
+}
+
+/// Encode CPU, bus, mapper, PPU, APU, timer, and RTC state.
+pub fn encode_state(m: Machine) -> Vec<u8> {
+    let out: Vec<u8> = []
+    gb.codec.put_bool(mut out, m.hw_cgb)
+    gb.codec.put_bool(mut out, m.cgb_mode)
+    gb.codec.put_u8(mut out, m.a)
+    gb.codec.put_u8(mut out, m.f)
+    gb.codec.put_u8(mut out, m.b)
+    gb.codec.put_u8(mut out, m.c)
+    gb.codec.put_u8(mut out, m.d)
+    gb.codec.put_u8(mut out, m.e)
+    gb.codec.put_u8(mut out, m.h)
+    gb.codec.put_u8(mut out, m.l)
+    gb.codec.put_u16(mut out, m.sp)
+    gb.codec.put_u16(mut out, m.pc)
+    gb.codec.put_bool(mut out, m.ime)
+    gb.codec.put_u8(mut out, m.ime_delay)
+    gb.codec.put_bool(mut out, m.halted)
+    gb.codec.put_bool(mut out, m.halt_bug)
+    gb.codec.put_bool(mut out, m.just_halted)
+    gb.codec.put_bool(mut out, m.stopped)
+    gb.codec.put_bool(mut out, m.double_speed)
+    gb.codec.put_bool(mut out, m.ppu_half)
+    gb.codec.put_vec(mut out, m.wram)
+    gb.codec.put_vec(mut out, m.vram)
+    gb.codec.put_vec(mut out, m.oam)
+    gb.codec.put_vec(mut out, m.hram)
+    gb.codec.put_vec(mut out, m.io)
+    gb.apu.encode(m.apu, mut out)
+    gb.codec.put_u8(mut out, m.ie)
+    gb.codec.put_u16(mut out, m.div)
+    gb.codec.put_u8(mut out, m.tima)
+    gb.codec.put_u8(mut out, m.tma)
+    gb.codec.put_u8(mut out, m.tac)
+    gb.codec.put_u8(mut out, m.tima_reload)
+    gb.codec.put_bool(mut out, m.tima_just_reloaded)
+    gb.codec.put_u8(mut out, m.serial_bits)
+    gb.codec.put_bool(mut out, m.serial_master_clock)
+    gb.codec.put_u8(mut out, m.serial_out)
+    gb.codec.put_u16(mut out, m.dma_src)
+    gb.codec.put_u16(mut out, m.dma_dest)
+    gb.codec.put_bool(mut out, m.dma_restarting)
+    gb.codec.put_u8(mut out, m.dma_last)
+    gb.codec.put_u64(mut out, m.ppu_dot)
+    gb.codec.put_u8(mut out, m.ly)
+    gb.codec.put_u8(mut out, m.lyc)
+    gb.codec.put_u8(mut out, m.lcdc)
+    gb.codec.put_u8(mut out, m.stat)
+    gb.codec.put_u8(mut out, m.scy)
+    gb.codec.put_u8(mut out, m.scx)
+    gb.codec.put_u8(mut out, m.wy)
+    gb.codec.put_u8(mut out, m.wx)
+    gb.codec.put_u8(mut out, m.bgp)
+    gb.codec.put_u8(mut out, m.obp0)
+    gb.codec.put_u8(mut out, m.obp1)
+    gb.codec.put_u8(mut out, m.window_line)
+    gb.codec.put_bool(mut out, m.wy_armed)
+    gb.codec.put_bool(mut out, m.lyc_eq)
+    gb.codec.put_bool(mut out, m.first_line)
+    gb.codec.put_u64(mut out, m.mode3_end)
+    gb.codec.put_vec(mut out, m.line_obj)
+    gb.codec.put_u8(mut out, m.line_obj_n)
+    gb.codec.put_bool(mut out, m.stat_irq)
+    gb.codec.put_u64(mut out, m.frames)
+    gb.codec.put_u64(mut out, m.cycles)
+    gb.codec.put_vec(mut out, m.fb)
+    gb.codec.put_vec(mut out, m.serial)
+    gb.codec.put_u8(mut out, m.joyp_select)
+    gb.codec.put_u8(mut out, m.vbk)
+    gb.codec.put_u8(mut out, m.svbk)
+    gb.codec.put_u8(mut out, m.key1)
+    gb.codec.put_u8(mut out, m.opri)
+    gb.codec.put_u8(mut out, m.bcps)
+    gb.codec.put_u8(mut out, m.ocps)
+    gb.codec.put_u16(mut out, m.hdma_src)
+    gb.codec.put_u16(mut out, m.hdma_dest)
+    gb.codec.put_u8(mut out, m.hdma_left)
+    gb.codec.put_bool(mut out, m.hdma_active)
+    gb.codec.put_bool(mut out, m.hdma_hblank)
+    gb.codec.put_u8(mut out, m.hdma_line)
+    gb.codec.put_vec(mut out, m.bgpd)
+    gb.codec.put_vec(mut out, m.obpd)
+    gb.cartridge.encode_mapper(m.cart, mut out)
+    out
+}
+
+priv fn take_sized(mut r: gb.codec.Reader, expected: u64) -> Vec<u8> fails { gb.codec.Error } {
+    let data = gb.codec.get_vec(mut r)?
+    if data.len() != expected {
+        fail .BadValue
+    }
+    data
+}
+
+/// Restore CPU, bus, mapper, PPU, APU, timer, and RTC state onto a loaded machine.
+pub fn decode_state(mut m: Machine, move data: Vec<u8>) -> () fails { gb.codec.Error } {
+    let r = gb.codec.reader(move data)
+    let hw_cgb = gb.codec.get_bool(mut r)?
+    let cgb_mode = gb.codec.get_bool(mut r)?
+    if hw_cgb != m.hw_cgb {
+        fail .BadValue
+    }
+    m.cgb_mode = cgb_mode
+    m.a = gb.codec.get_u8(mut r)?
+    m.f = gb.codec.get_u8(mut r)?
+    m.b = gb.codec.get_u8(mut r)?
+    m.c = gb.codec.get_u8(mut r)?
+    m.d = gb.codec.get_u8(mut r)?
+    m.e = gb.codec.get_u8(mut r)?
+    m.h = gb.codec.get_u8(mut r)?
+    m.l = gb.codec.get_u8(mut r)?
+    m.sp = gb.codec.get_u16(mut r)?
+    m.pc = gb.codec.get_u16(mut r)?
+    m.ime = gb.codec.get_bool(mut r)?
+    m.ime_delay = gb.codec.get_u8(mut r)?
+    m.halted = gb.codec.get_bool(mut r)?
+    m.halt_bug = gb.codec.get_bool(mut r)?
+    m.just_halted = gb.codec.get_bool(mut r)?
+    m.stopped = gb.codec.get_bool(mut r)?
+    m.double_speed = gb.codec.get_bool(mut r)?
+    m.ppu_half = gb.codec.get_bool(mut r)?
+    m.wram = take_sized(mut r, m.wram.len())?
+    m.vram = take_sized(mut r, m.vram.len())?
+    m.oam = take_sized(mut r, OAM_LEN)?
+    m.hram = take_sized(mut r, HRAM_LEN)?
+    m.io = take_sized(mut r, 0x80)?
+    m.apu = gb.apu.decode(mut r)?
+    m.ie = gb.codec.get_u8(mut r)?
+    m.div = gb.codec.get_u16(mut r)?
+    m.tima = gb.codec.get_u8(mut r)?
+    m.tma = gb.codec.get_u8(mut r)?
+    m.tac = gb.codec.get_u8(mut r)?
+    m.tima_reload = gb.codec.get_u8(mut r)?
+    m.tima_just_reloaded = gb.codec.get_bool(mut r)?
+    m.serial_bits = gb.codec.get_u8(mut r)?
+    m.serial_master_clock = gb.codec.get_bool(mut r)?
+    m.serial_out = gb.codec.get_u8(mut r)?
+    m.dma_src = gb.codec.get_u16(mut r)?
+    m.dma_dest = gb.codec.get_u16(mut r)?
+    m.dma_restarting = gb.codec.get_bool(mut r)?
+    m.dma_last = gb.codec.get_u8(mut r)?
+    m.ppu_dot = gb.codec.get_u64(mut r)?
+    m.ly = gb.codec.get_u8(mut r)?
+    m.lyc = gb.codec.get_u8(mut r)?
+    m.lcdc = gb.codec.get_u8(mut r)?
+    m.stat = gb.codec.get_u8(mut r)?
+    m.scy = gb.codec.get_u8(mut r)?
+    m.scx = gb.codec.get_u8(mut r)?
+    m.wy = gb.codec.get_u8(mut r)?
+    m.wx = gb.codec.get_u8(mut r)?
+    m.bgp = gb.codec.get_u8(mut r)?
+    m.obp0 = gb.codec.get_u8(mut r)?
+    m.obp1 = gb.codec.get_u8(mut r)?
+    m.window_line = gb.codec.get_u8(mut r)?
+    m.wy_armed = gb.codec.get_bool(mut r)?
+    m.lyc_eq = gb.codec.get_bool(mut r)?
+    m.first_line = gb.codec.get_bool(mut r)?
+    m.mode3_end = gb.codec.get_u64(mut r)?
+    m.line_obj = take_sized(mut r, 10)?
+    m.line_obj_n = gb.codec.get_u8(mut r)?
+    m.stat_irq = gb.codec.get_bool(mut r)?
+    m.frames = gb.codec.get_u64(mut r)?
+    m.cycles = gb.codec.get_u64(mut r)?
+    m.fb = take_sized(mut r, FB_LEN)?
+    m.serial = gb.codec.get_vec(mut r)?
+    m.joyp_select = gb.codec.get_u8(mut r)?
+    m.vbk = gb.codec.get_u8(mut r)?
+    m.svbk = gb.codec.get_u8(mut r)?
+    m.key1 = gb.codec.get_u8(mut r)?
+    m.opri = gb.codec.get_u8(mut r)?
+    m.bcps = gb.codec.get_u8(mut r)?
+    m.ocps = gb.codec.get_u8(mut r)?
+    m.hdma_src = gb.codec.get_u16(mut r)?
+    m.hdma_dest = gb.codec.get_u16(mut r)?
+    m.hdma_left = gb.codec.get_u8(mut r)?
+    m.hdma_active = gb.codec.get_bool(mut r)?
+    m.hdma_hblank = gb.codec.get_bool(mut r)?
+    m.hdma_line = gb.codec.get_u8(mut r)?
+    m.bgpd = take_sized(mut r, PAL_LEN)?
+    m.obpd = take_sized(mut r, PAL_LEN)?
+    gb.cartridge.decode_mapper(mut m.cart, mut r)?
+    gb.codec.expect_end(r)?
 }

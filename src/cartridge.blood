@@ -545,3 +545,170 @@ priv fn zip_error_text(err: gb.zip.Error) -> str {
         .ChecksumMismatch => "zip archive entry failed CRC-32 verification"
     }
 }
+
+/// True when the cartridge type includes a battery (and MBC3 RTC when present).
+pub fn has_battery(cart: Cartridge) -> bool {
+    match cart.header.cartridge_type {
+        0x03 => true,
+        0x06 => true,
+        0x09 => true,
+        0x0f => true,
+        0x10 => true,
+        0x13 => true,
+        0x1b => true,
+        0x1e => true,
+        _ => false
+    }
+}
+
+pub fn has_rtc(cart: Cartridge) -> bool {
+    cart.kind is .Mbc3 { rtc } && rtc
+}
+
+pub fn rtc_live(cart: Cartridge) -> Rtc {
+    cart.rtc
+}
+
+pub fn rtc_latched_state(cart: Cartridge) -> Rtc {
+    cart.rtc_latched
+}
+
+@derive(Copy, Eq, Show)
+pub enum BatteryError {
+    BadLength { len: u64, expected: u64 },
+    BadRtc
+}
+
+priv fn copy_ram(mut cart: Cartridge, data: Vec<u8>, at: u64) -> () fails { BatteryError } {
+    if cart.ram.len() == 0 {
+        return
+    }
+    if at + cart.ram.len() > data.len() {
+        fail .BadLength { len: data.len(), expected: at + cart.ram.len() }
+    }
+    for i in 0..cart.ram.len() {
+        cart.ram.items.set(i, data.byte(at + i))
+    }
+}
+
+priv fn rtc_from(data: Vec<u8>, at: u64) -> Rtc fails { BatteryError } {
+    if at + 5 > data.len() {
+        fail .BadRtc
+    }
+    Rtc {
+        seconds: data.byte(at),
+        minutes: data.byte(at + 1),
+        hours: data.byte(at + 2),
+        days_low: data.byte(at + 3),
+        days_high: data.byte(at + 4)
+    }
+}
+
+/// Encode battery RAM and, for MBC3, RTC registers.
+pub fn encode_battery(cart: Cartridge) -> Vec<u8> {
+    let out = cart.ram.clone()
+    if has_rtc(cart) {
+        let live = rtc_live(cart)
+        let latched = rtc_latched_state(cart)
+        out.push_byte(0x52)
+        out.push_byte(0x54)
+        out.push_byte(0x43)
+        out.push_byte(0x31)
+        out.push_byte(live.seconds)
+        out.push_byte(live.minutes)
+        out.push_byte(live.hours)
+        out.push_byte(live.days_low)
+        out.push_byte(live.days_high)
+        out.push_byte(latched.seconds)
+        out.push_byte(latched.minutes)
+        out.push_byte(latched.hours)
+        out.push_byte(latched.days_low)
+        out.push_byte(latched.days_high)
+    }
+    out
+}
+
+/// Restore battery RAM and MBC3 RTC registers from a `.sav` payload.
+pub fn load_battery(mut cart: Cartridge, data: Vec<u8>) -> () fails { BatteryError } {
+    let ram_len = cart.ram.len()
+    if has_rtc(cart) {
+        if data.len() != ram_len + 14 {
+            fail .BadLength { len: data.len(), expected: ram_len + 14 }
+        }
+        copy_ram(mut cart, data, 0)?
+        if data.byte(ram_len) != 0x52 || data.byte(ram_len + 1) != 0x54 || data.byte(ram_len + 2) != 0x43 || data.byte(ram_len + 3) != 0x31 {
+            fail .BadRtc
+        }
+        cart.rtc = rtc_from(data, ram_len + 4)?
+        cart.rtc_latched = rtc_from(data, ram_len + 9)?
+    } else {
+        if data.len() != ram_len {
+            fail .BadLength { len: data.len(), expected: ram_len }
+        }
+        copy_ram(mut cart, data, 0)?
+    }
+}
+
+pub fn battery_error_text(err: BatteryError) -> str {
+    match err {
+        .BadLength { len, expected } => "battery save is $len bytes, expected $expected",
+        .BadRtc => "battery save RTC footer is malformed"
+    }
+}
+
+priv fn put_rtc(mut out: Vec<u8>, rtc: Rtc) {
+    gb.codec.put_u8(mut out, rtc.seconds)
+    gb.codec.put_u8(mut out, rtc.minutes)
+    gb.codec.put_u8(mut out, rtc.hours)
+    gb.codec.put_u8(mut out, rtc.days_low)
+    gb.codec.put_u8(mut out, rtc.days_high)
+}
+
+priv fn get_rtc(mut r: gb.codec.Reader) -> Rtc fails { gb.codec.Error } {
+    Rtc {
+        seconds: gb.codec.get_u8(mut r)?,
+        minutes: gb.codec.get_u8(mut r)?,
+        hours: gb.codec.get_u8(mut r)?,
+        days_low: gb.codec.get_u8(mut r)?,
+        days_high: gb.codec.get_u8(mut r)?
+    }
+}
+
+/// Encode mapper registers, cartridge RAM, and RTC state.
+pub fn encode_mapper(cart: Cartridge, mut out: Vec<u8>) {
+    gb.codec.put_u8(mut out, cart.header.cartridge_type)
+    gb.codec.put_u8(mut out, cart.header.rom_size)
+    gb.codec.put_u8(mut out, cart.header.ram_size)
+    gb.codec.put_bool(mut out, cart.ram_enabled)
+    gb.codec.put_u16(mut out, cart.rom_bank_low)
+    gb.codec.put_u8(mut out, cart.ram_bank)
+    gb.codec.put_u8(mut out, cart.banking_mode)
+    put_rtc(mut out, cart.rtc)
+    put_rtc(mut out, cart.rtc_latched)
+    gb.codec.put_bool(mut out, cart.rtc_latch_armed)
+    gb.codec.put_bool(mut out, cart.rtc_mapped)
+    gb.codec.put_vec(mut out, cart.ram)
+}
+
+/// Restore mapper registers, cartridge RAM, and RTC state.
+pub fn decode_mapper(mut cart: Cartridge, mut r: gb.codec.Reader) -> () fails { gb.codec.Error } {
+    let cartridge_type = gb.codec.get_u8(mut r)?
+    let rom_size = gb.codec.get_u8(mut r)?
+    let ram_size = gb.codec.get_u8(mut r)?
+    if cartridge_type != cart.header.cartridge_type || rom_size != cart.header.rom_size || ram_size != cart.header.ram_size {
+        fail .BadValue
+    }
+    cart.ram_enabled = gb.codec.get_bool(mut r)?
+    cart.rom_bank_low = gb.codec.get_u16(mut r)?
+    cart.ram_bank = gb.codec.get_u8(mut r)?
+    cart.banking_mode = gb.codec.get_u8(mut r)?
+    cart.rtc = get_rtc(mut r)?
+    cart.rtc_latched = get_rtc(mut r)?
+    cart.rtc_latch_armed = gb.codec.get_bool(mut r)?
+    cart.rtc_mapped = gb.codec.get_bool(mut r)?
+    let ram = gb.codec.get_vec(mut r)?
+    if ram.len() != cart.ram.len() {
+        fail .BadValue
+    }
+    cart.ram = ram
+}

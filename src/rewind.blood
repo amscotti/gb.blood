@@ -1,0 +1,69 @@
+namespace gb.rewind
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Empty,
+    BadState(gb.save.Error)
+}
+
+pub struct Buffer {
+    slots: Vec<Vec<u8>>,
+    cap: u64,
+    len: u64,
+    head: u64
+}
+
+/// Create a rewind ring buffer that holds at most `cap` states.
+pub fn create(cap: u64) -> Buffer {
+    let bound = if cap == 0 { 1 } else { cap }
+    Buffer {
+        slots: [],
+        cap: bound,
+        len: 0,
+        head: 0
+    }
+}
+
+pub fn capacity(buf: Buffer) -> u64 {
+    buf.cap
+}
+
+pub fn len(buf: Buffer) -> u64 {
+    buf.len
+}
+
+/// Record the current machine. Oldest states are dropped to stay within the bound.
+pub fn push(mut buf: Buffer, m: gb.machine.Machine) {
+    let snap = gb.save.encode_state(m)
+    if buf.slots.len() < buf.cap {
+        buf.slots.push(snap)
+        buf.len = buf.slots.len()
+        buf.head = buf.len % buf.cap
+        return
+    }
+    buf.slots.items.set(buf.head, snap)
+    buf.head = (buf.head + 1) % buf.cap
+    buf.len = buf.cap
+}
+
+priv fn slot_index(buf: Buffer, age: u64) -> u64 {
+    (buf.head + buf.cap - 1 - age) % buf.cap
+}
+
+/// Restore the machine to the state `age` frames back. Age 0 is the newest snapshot.
+pub fn restore(buf: Buffer, mut m: gb.machine.Machine, age: u64) -> () fails { Error } {
+    if buf.len == 0 || age >= buf.len {
+        fail .Empty
+    }
+    let snap = buf.slots[slot_index(buf, age)].clone()
+    gb.save.decode_state(mut m, snap) catch {
+        err => fail .BadState(err)
+    }
+}
+
+pub fn error_text(err: Error) -> str {
+    match err {
+        .Empty => "rewind buffer has no earlier state",
+        .BadState(save_err) => gb.save.error_text(save_err)
+    }
+}
