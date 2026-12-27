@@ -30,7 +30,7 @@ priv fn parse_u64_arg(text: str) -> u64 {
     std.num.parse_u64(text) ?? 0
 }
 
-priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, model: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn run_headless(rom_path: str, model: str, frames: u64, dump_fb: str, dump_json: str, dump_audio: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     if model != "dmg" && model != "cgb" && model != "" {
         return write_err("unknown model: $model\n")
     }
@@ -64,6 +64,9 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
         }
     }
     let target = if frames == 0 { 600 } else { frames }
+    if dump_audio != "" {
+        gb.machine.set_audio_capture(mut machine, true)
+    }
     while machine.frames < target {
         gb.cpu.step(mut machine) catch {
             err => {
@@ -85,14 +88,19 @@ priv fn run_headless(rom_path: str, frames: u64, dump_fb: str, dump_json: str, m
             std.sys.IoError { .. } => return write_err("failed to write json\n")
         }
     }
+    if dump_audio != "" {
+        std.sys.Fs.write(dump_audio, gb.machine.audio_bytes(machine)) catch {
+            std.sys.IoError { .. } => return write_err("failed to write audio\n")
+        }
+    }
     0
 }
 
-/// Phase 4 entry point: `--version` succeeds; `--headless` runs the DMG/CGB CPU and PPU.
+/// Phase 5 entry point: `--version` succeeds; `--headless` runs the DMG/CGB CPU, PPU, and APU.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() == 0 {
-        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] <rom>\n")
+        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] <rom>\n")
     }
     let first = args[0].clone()
     if first == "--version" {
@@ -105,6 +113,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         let frames: u64 = 600
         let dump_fb = ""
         let dump_json = ""
+        let dump_audio = ""
         let model = ""
         let rom = ""
         let i: u64 = 1
@@ -128,6 +137,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     return write_err("missing --dump-json value\n")
                 }
                 dump_json = args[i].clone()
+            } else if arg == "--dump-audio" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --dump-audio value\n")
+                }
+                dump_audio = args[i].clone()
             } else if arg == "--model" {
                 i += 1
                 if i >= args.len() {
@@ -144,7 +159,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         if rom == "" {
             return write_err("missing ROM path\n")
         }
-        return run_headless(rom, frames, dump_fb, dump_json, model)
+        return run_headless(rom, model, frames, dump_fb, dump_json, dump_audio)
     }
     if first.starts_with("-") {
         return write_err("unknown option: $first\n")

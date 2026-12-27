@@ -102,7 +102,7 @@ pub struct Machine {
     oam: Vec<u8>,
     hram: Vec<u8>,
     io: Vec<u8>,
-    wave: Vec<u8>,
+    apu: gb.apu.Apu,
     ie: u8,
     div: u16,
     tima: u8,
@@ -335,7 +335,7 @@ pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails
         oam: filled(OAM_LEN, 0),
         hram: filled(HRAM_LEN, 0),
         io: io_init(),
-        wave: filled(16, 0),
+        apu: gb.apu.boot(cgb, if cgb { 0x2678 } else { 0xabcc }),
         ie: 0,
         div: if cgb { 0x2678 } else { 0xabcc },
         tima: 0,
@@ -405,9 +405,6 @@ pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails
         m.io.items.set(0x72, 0x00)
         m.io.items.set(0x73, 0x00)
         m.io.items.set(0x75, 0x00)
-        for i in 0..16 {
-            m.wave.items.set(i, if (i & 1) == 0 { 0x00 } else { 0xff })
-        }
         init_cgb_palettes(mut m)
     }
     m
@@ -415,6 +412,14 @@ pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails
 
 pub fn framebuffer(m: Machine) -> Vec<u8> {
     m.fb.clone()
+}
+
+pub fn set_audio_capture(mut m: Machine, on: bool) {
+    gb.apu.set_capture(mut m.apu, on)
+}
+
+pub fn audio_bytes(m: Machine) -> Vec<u8> {
+    gb.apu.audio_bytes(m.apu)
 }
 
 pub fn json_state(m: Machine) -> str {
@@ -1061,6 +1066,12 @@ priv fn div_tick(mut m: Machine) {
     if (old & serial_bit) != 0 && (m.div & serial_bit) == 0 {
         serial_edge(mut m)
     }
+    let apu_bit: u16 = if m.double_speed { 0x2000 } else { 0x1000 }
+    if (old & apu_bit) != 0 && (m.div & apu_bit) == 0 {
+        gb.apu.div_event(mut m.apu, m.double_speed)
+    } else if (old & apu_bit) == 0 && (m.div & apu_bit) != 0 {
+        gb.apu.div_secondary_event(mut m.apu, m.double_speed)
+    }
 }
 
 priv fn dma_active(m: Machine) -> bool {
@@ -1210,6 +1221,7 @@ pub fn tick(mut m: Machine) {
         ppu_tick(mut m)
         maybe_hdma_hblank(mut m)
     }
+    gb.apu.tick(mut m.apu, m.double_speed)
     if (m.cycles % 4) == 0 {
         dma_tick(mut m)
     }
@@ -1270,38 +1282,7 @@ priv fn joyp_read(m: Machine) -> u8 {
 }
 
 priv fn apu_read(m: Machine, reg: u8) -> u8 {
-    if reg == 0x26 {
-        return m.io[0x26] | 0x70
-    }
-    if reg >= 0x30 && reg <= 0x3f {
-        return m.wave[(reg - 0x30).to_u64()]
-    }
-    let raw = m.io[reg.to_u64()]
-    match reg {
-        0x10 => raw | 0x80,
-        0x11 => raw | 0x3f,
-        0x12 => raw,
-        0x13 => 0xff,
-        0x14 => raw | 0xbf,
-        0x15 => 0xff,
-        0x16 => raw | 0x3f,
-        0x17 => raw,
-        0x18 => 0xff,
-        0x19 => raw | 0xbf,
-        0x1a => raw | 0x7f,
-        0x1b => 0xff,
-        0x1c => raw | 0x9f,
-        0x1d => 0xff,
-        0x1e => raw | 0xbf,
-        0x1f => 0xff,
-        0x20 => 0xff,
-        0x21 => raw,
-        0x22 => raw,
-        0x23 => raw | 0xbf,
-        0x24 => raw,
-        0x25 => raw,
-        _ => raw | 0xff
-    }
+    gb.apu.read(m.apu, reg)
 }
 
 priv fn stat_read(m: Machine) -> u8 {
@@ -1435,8 +1416,8 @@ priv fn read_io(m: Machine, addr: u16) -> u8 {
         0x73 => if m.hw_cgb { m.io[0x73] } else { 0xff },
         0x74 => 0xff,
         0x75 => if m.hw_cgb { m.io[0x75] | 0x8f } else { 0xff },
-        0x76 => if m.hw_cgb { 0x00 } else { 0xff },
-        0x77 => if m.hw_cgb { 0x00 } else { 0xff },
+        0x76 => gb.apu.pcm12(m.apu),
+        0x77 => gb.apu.pcm34(m.apu),
         _ => 0xff
     }
 }
@@ -1507,6 +1488,10 @@ priv fn write_div(mut m: Machine) {
     if (old & 0x80) != 0 {
         serial_edge(mut m)
     }
+    let apu_bit: u16 = if m.double_speed { 0x2000 } else { 0x1000 }
+    if (old & apu_bit) != 0 {
+        gb.apu.div_event(mut m.apu, m.double_speed)
+    }
 }
 
 priv fn write_tac(mut m: Machine, value: u8) {
@@ -1558,49 +1543,43 @@ priv fn write_io(mut m: Machine, addr: u16, value: u8) {
         },
         0x07 => write_tac(mut m, value),
         0x0f => m.io.items.set(0x0f, value & 0x1f),
-        0x10 => m.io.items.set(0x10, value),
-        0x11 => m.io.items.set(0x11, value),
-        0x12 => m.io.items.set(0x12, value),
-        0x13 => m.io.items.set(0x13, value),
-        0x14 => m.io.items.set(0x14, value),
-        0x16 => m.io.items.set(0x16, value),
-        0x17 => m.io.items.set(0x17, value),
-        0x18 => m.io.items.set(0x18, value),
-        0x19 => m.io.items.set(0x19, value),
-        0x1a => m.io.items.set(0x1a, value),
-        0x1b => m.io.items.set(0x1b, value),
-        0x1c => m.io.items.set(0x1c, value),
-        0x1d => m.io.items.set(0x1d, value),
-        0x1e => m.io.items.set(0x1e, value),
-        0x20 => m.io.items.set(0x20, value),
-        0x21 => m.io.items.set(0x21, value),
-        0x22 => m.io.items.set(0x22, value),
-        0x23 => m.io.items.set(0x23, value),
-        0x24 => m.io.items.set(0x24, value),
-        0x25 => m.io.items.set(0x25, value),
-        0x26 => {
-            if (value & 0x80) == 0 {
-                m.io.items.set(0x26, 0x00)
-            } else {
-                m.io.items.set(0x26, 0xf1)
-            }
-        },
-        0x30 => m.wave.items.set(0, value),
-        0x31 => m.wave.items.set(1, value),
-        0x32 => m.wave.items.set(2, value),
-        0x33 => m.wave.items.set(3, value),
-        0x34 => m.wave.items.set(4, value),
-        0x35 => m.wave.items.set(5, value),
-        0x36 => m.wave.items.set(6, value),
-        0x37 => m.wave.items.set(7, value),
-        0x38 => m.wave.items.set(8, value),
-        0x39 => m.wave.items.set(9, value),
-        0x3a => m.wave.items.set(10, value),
-        0x3b => m.wave.items.set(11, value),
-        0x3c => m.wave.items.set(12, value),
-        0x3d => m.wave.items.set(13, value),
-        0x3e => m.wave.items.set(14, value),
-        0x3f => m.wave.items.set(15, value),
+        0x10 => gb.apu.write(mut m.apu, 0x10, value, m.div, m.double_speed),
+        0x11 => gb.apu.write(mut m.apu, 0x11, value, m.div, m.double_speed),
+        0x12 => gb.apu.write(mut m.apu, 0x12, value, m.div, m.double_speed),
+        0x13 => gb.apu.write(mut m.apu, 0x13, value, m.div, m.double_speed),
+        0x14 => gb.apu.write(mut m.apu, 0x14, value, m.div, m.double_speed),
+        0x16 => gb.apu.write(mut m.apu, 0x16, value, m.div, m.double_speed),
+        0x17 => gb.apu.write(mut m.apu, 0x17, value, m.div, m.double_speed),
+        0x18 => gb.apu.write(mut m.apu, 0x18, value, m.div, m.double_speed),
+        0x19 => gb.apu.write(mut m.apu, 0x19, value, m.div, m.double_speed),
+        0x1a => gb.apu.write(mut m.apu, 0x1a, value, m.div, m.double_speed),
+        0x1b => gb.apu.write(mut m.apu, 0x1b, value, m.div, m.double_speed),
+        0x1c => gb.apu.write(mut m.apu, 0x1c, value, m.div, m.double_speed),
+        0x1d => gb.apu.write(mut m.apu, 0x1d, value, m.div, m.double_speed),
+        0x1e => gb.apu.write(mut m.apu, 0x1e, value, m.div, m.double_speed),
+        0x20 => gb.apu.write(mut m.apu, 0x20, value, m.div, m.double_speed),
+        0x21 => gb.apu.write(mut m.apu, 0x21, value, m.div, m.double_speed),
+        0x22 => gb.apu.write(mut m.apu, 0x22, value, m.div, m.double_speed),
+        0x23 => gb.apu.write(mut m.apu, 0x23, value, m.div, m.double_speed),
+        0x24 => gb.apu.write(mut m.apu, 0x24, value, m.div, m.double_speed),
+        0x25 => gb.apu.write(mut m.apu, 0x25, value, m.div, m.double_speed),
+        0x26 => gb.apu.write(mut m.apu, 0x26, value, m.div, m.double_speed),
+        0x30 => gb.apu.write(mut m.apu, 0x30, value, m.div, m.double_speed),
+        0x31 => gb.apu.write(mut m.apu, 0x31, value, m.div, m.double_speed),
+        0x32 => gb.apu.write(mut m.apu, 0x32, value, m.div, m.double_speed),
+        0x33 => gb.apu.write(mut m.apu, 0x33, value, m.div, m.double_speed),
+        0x34 => gb.apu.write(mut m.apu, 0x34, value, m.div, m.double_speed),
+        0x35 => gb.apu.write(mut m.apu, 0x35, value, m.div, m.double_speed),
+        0x36 => gb.apu.write(mut m.apu, 0x36, value, m.div, m.double_speed),
+        0x37 => gb.apu.write(mut m.apu, 0x37, value, m.div, m.double_speed),
+        0x38 => gb.apu.write(mut m.apu, 0x38, value, m.div, m.double_speed),
+        0x39 => gb.apu.write(mut m.apu, 0x39, value, m.div, m.double_speed),
+        0x3a => gb.apu.write(mut m.apu, 0x3a, value, m.div, m.double_speed),
+        0x3b => gb.apu.write(mut m.apu, 0x3b, value, m.div, m.double_speed),
+        0x3c => gb.apu.write(mut m.apu, 0x3c, value, m.div, m.double_speed),
+        0x3d => gb.apu.write(mut m.apu, 0x3d, value, m.div, m.double_speed),
+        0x3e => gb.apu.write(mut m.apu, 0x3e, value, m.div, m.double_speed),
+        0x3f => gb.apu.write(mut m.apu, 0x3f, value, m.div, m.double_speed),
         0x40 => {
             let was = lcd_on(m)
             m.lcdc = value

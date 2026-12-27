@@ -199,15 +199,29 @@ def main() -> None:
         ("dmg_sound/dmg_sound.gb", "dmg", "apu", 4200),
         ("cgb_sound/cgb_sound.gb", "cgb", "apu", 4200),
     ]
+    blargg_roms = list(blargg_roms)
+    for folder, model in (("dmg_sound", "dmg"), ("cgb_sound", "cgb")):
+        singles = sorted((blargg_root / folder / "rom_singles").glob("*.gb"))
+        if len(singles) != 12:
+            raise SystemExit(f"expected 12 {folder} single-test ROMs, got {len(singles)}")
+        for src in singles:
+            blargg_roms.append((f"{folder}/rom_singles/{src.name}", model, "apu", 4200))
     for rel, model, tier, frames in blargg_roms:
         src = blargg_root / rel
-        dest_rel = f"conformance/roms/blargg/{Path(rel).name}"
+        rel_path = Path(rel)
+        if "rom_singles" in rel_path.parts:
+            dest_name = f"{rel_path.parts[0]}-{rel_path.name}"
+            case_id = f"blargg/{rel_path.parts[0]}/{rel_path.stem}"
+        else:
+            dest_name = rel_path.name
+            case_id = f"blargg/{rel_path.stem}"
+        dest_rel = f"conformance/roms/blargg/{dest_name}"
         dest = ROOT / dest_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
         cases.append(
             {
-                "id": f"blargg/{Path(rel).stem}",
+                "id": case_id,
                 "suite": "blargg",
                 "path": dest_rel,
                 "source_path": rel,
@@ -280,6 +294,10 @@ def main() -> None:
     lines = [
         "# Pinned conformance inputs for gb.blood.",
         "# Blargg ROM binaries are fetched into conformance/roms/blargg and are not committed.",
+        "# CGB cases target revision E, matching the SameBoy oracle (GB_MODEL_CGB_E).",
+        "# boot_div-cgb0 is excluded because Mooneye records it as pass only on CGB",
+        "# revision 0 and fail on CGB ABCDE, matching the DMG revision 0 boot-test",
+        "# exclusion. boot_div-cgbABCDE remains required.",
         "",
         "[suites.blargg]",
         f"url = {toml_str(BLARGG_URL)}",
@@ -308,6 +326,17 @@ def main() -> None:
         'version = "1.0.5"',
         'commit = "ea667ad79aa28409f034b1fd6da7304e1844750d"',
         'archive_sha256 = "919125922211e630f244b979010ba394fee2b23b80147aa98c38c23c8496d365"',
+        "",
+        "[audio]",
+        'id = "blargg/dmg_sound"',
+        'path = "conformance/roms/blargg/dmg_sound.gb"',
+        'model = "dmg"',
+        "frames = 600",
+        "sample_rate = 48000",
+        "oracle_skip_samples = 134774",
+        "rms_max = 400",
+        "max_abs = 14000",
+        "length_slack = 2048",
         "",
     ]
     for case in cases:
