@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 5 scoreboard writer."""
+"""Conformance runner and Phase 6 scoreboard writer."""
 
 from __future__ import annotations
 
@@ -73,9 +73,16 @@ PHASE4_SAMESUITE = (
 FIBONACCI = (3, 5, 8, 13, 21, 34)
 
 
+def isolated_rom(src: Path, tmp: Path, stem: str) -> Path:
+    dest = tmp / f"{stem}{src.suffix}"
+    dest.write_bytes(src.read_bytes())
+    return dest
+
+
 def run_gb_headless(
-    case: dict, dump_fb: Path | None, dump_json: Path | None
+    case: dict, dump_fb: Path | None, dump_json: Path | None, tmp: Path
 ) -> subprocess.CompletedProcess[str]:
+    rom = isolated_rom(ROOT / case["path"], tmp, safe_name(case["id"]))
     cmd = [
         str(GB),
         "--headless",
@@ -88,7 +95,7 @@ def run_gb_headless(
         cmd.extend(["--dump-fb", str(dump_fb)])
     if dump_json is not None:
         cmd.extend(["--dump-json", str(dump_json)])
-    cmd.append(str(ROOT / case["path"]))
+    cmd.append(str(rom))
     return subprocess.run(cmd, text=True, capture_output=True, check=False)
 
 
@@ -121,6 +128,10 @@ def phase5_required(case: dict) -> bool:
     if case.get("oracle_exception"):
         return False
     return case.get("tier") == "apu"
+
+
+def phase6_required(case: dict) -> bool:
+    return phase5_required(case)
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -204,7 +215,7 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         else None
     )
     dump_json = tmp / f"{stem}.gb.json" if protocol == "fibonacci" else None
-    proc = run_gb_headless(case, dump_fb, dump_json)
+    proc = run_gb_headless(case, dump_fb, dump_json, tmp)
     stderr = ((proc.stderr or "") + (proc.stdout or "")).strip()
     status = "fail"
     detail = stderr
@@ -253,7 +264,7 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase5_required(case),
+        "required": phase6_required(case),
         "detail": detail,
     }
 
@@ -278,7 +289,7 @@ def compare_audio(manifest: dict, tmp: Path) -> dict:
     rms_max = float(spec["rms_max"])
     max_abs_limit = int(spec["max_abs"])
     length_slack = int(spec["length_slack"])
-    rom = ROOT / spec["path"]
+    rom = isolated_rom(ROOT / spec["path"], tmp, "audio-rom")
     gb_audio = tmp / "gb.raw"
     oracle_audio = tmp / "oracle.raw"
     oracle_rgb = tmp / "oracle-audio.rgb"
@@ -296,7 +307,7 @@ def compare_audio(manifest: dict, tmp: Path) -> dict:
     proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
     if proc.returncode != 0:
         raise SystemExit("gb audio capture failed: " + ((proc.stderr or "") + (proc.stdout or "")).strip())
-    run_oracle(spec["model"], rom, frames, oracle_rgb, None, oracle_audio)
+    run_oracle(spec["model"], ROOT / spec["path"], frames, oracle_rgb, None, oracle_audio)
     gb_samples = pcm_samples(gb_audio.read_bytes())
     oracle_samples = pcm_samples(oracle_audio.read_bytes())
     if audio_silent(gb_samples) and not audio_silent(oracle_samples):
@@ -343,9 +354,161 @@ def compare_audio(manifest: dict, tmp: Path) -> dict:
     return result
 
 
-def gb_phase5(manifest: dict) -> dict:
+def run_gb(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(GB), "--headless", *args], text=True, capture_output=True, check=False)
+
+
+def save_and_rewind_roundtrip(tmp: Path) -> dict:
+    src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
+    rom = isolated_rom(src, tmp, "phase6-roundtrip")
+    state = tmp / "phase6.bgb"
+    live_fb = tmp / "phase6-live.rgb"
+    live_audio = tmp / "phase6-live.raw"
+    loaded_fb = tmp / "phase6-loaded.rgb"
+    loaded_audio = tmp / "phase6-loaded.raw"
+    rewind_fb = tmp / "phase6-rewind.rgb"
+    earlier_fb = tmp / "phase6-earlier.rgb"
+    save_audio = tmp / "phase6-save.raw"
+
+    saved = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "8",
+            "--dump-audio",
+            str(save_audio),
+            "--save-state",
+            str(state),
+            str(rom),
+        ]
+    )
+    if saved.returncode != 0:
+        raise SystemExit("phase 6 save-state run failed: " + ((saved.stderr or "") + (saved.stdout or "")).strip())
+    if not state.is_file() or state.stat().st_size < 13:
+        raise SystemExit("phase 6 save state was not written")
+    magic = state.read_bytes()[:4]
+    version = int.from_bytes(state.read_bytes()[4:8], "little")
+    if magic != b"BGB1" or version != 1:
+        raise SystemExit("phase 6 save state is not a versioned .bgb container")
+
+    live = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "12",
+            "--dump-fb",
+            str(live_fb),
+            "--dump-audio",
+            str(live_audio),
+            str(rom),
+        ]
+    )
+    if live.returncode != 0:
+        raise SystemExit("phase 6 uninterrupted run failed: " + ((live.stderr or "") + (live.stdout or "")).strip())
+
+    loaded = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "12",
+            "--load-state",
+            str(state),
+            "--dump-fb",
+            str(loaded_fb),
+            "--dump-audio",
+            str(loaded_audio),
+            str(rom),
+        ]
+    )
+    if loaded.returncode != 0:
+        raise SystemExit("phase 6 load-state run failed: " + ((loaded.stderr or "") + (loaded.stdout or "")).strip())
+    if live_fb.read_bytes() != loaded_fb.read_bytes():
+        raise SystemExit("phase 6 load-state frames did not match the uninterrupted run")
+    if live_audio.read_bytes() != loaded_audio.read_bytes():
+        raise SystemExit("phase 6 load-state audio did not match the uninterrupted run")
+
+    unknown = tmp / "phase6-unknown.bgb"
+    blob = bytearray(state.read_bytes())
+    blob[4] = 99
+    unknown.write_bytes(blob)
+    rejected = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "1",
+            "--load-state",
+            str(unknown),
+            str(rom),
+        ]
+    )
+    reject_text = ((rejected.stderr or "") + (rejected.stdout or "")).strip()
+    if rejected.returncode == 0 or "unsupported save state version" not in reject_text:
+        raise SystemExit("phase 6 unknown save-state version was not rejected: " + reject_text)
+
+    rewound = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "12",
+            "--rewind",
+            "3",
+            "--dump-fb",
+            str(rewind_fb),
+            str(rom),
+        ]
+    )
+    earlier = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "9",
+            "--dump-fb",
+            str(earlier_fb),
+            str(rom),
+        ]
+    )
+    if rewound.returncode != 0 or earlier.returncode != 0:
+        raise SystemExit("phase 6 rewind run failed")
+    if rewind_fb.read_bytes() != earlier_fb.read_bytes():
+        raise SystemExit("phase 6 rewind did not restore the earlier frame")
+
+    desktop = subprocess.run([str(GB), str(rom)], text=True, capture_output=True, check=False)
+    desktop_text = ((desktop.stderr or "") + (desktop.stdout or "")).strip()
+    if desktop.returncode == 0 or "not implemented" not in desktop_text.lower():
+        raise SystemExit("desktop front end did not fail loudly: " + desktop_text)
+    mcp = subprocess.run([str(GB), "--mcp"], text=True, capture_output=True, check=False)
+    mcp_text = ((mcp.stderr or "") + (mcp.stdout or "")).strip()
+    if mcp.returncode == 0 or "not implemented" not in mcp_text.lower():
+        raise SystemExit("MCP server did not fail loudly: " + mcp_text)
+
+    result = {
+        "save_state_roundtrip": True,
+        "audio_roundtrip": True,
+        "unknown_version_rejected": True,
+        "rewind_restored_earlier_frame": True,
+        "desktop_fails_loudly": True,
+        "mcp_fails_loudly": True,
+        "save_frames": 8,
+        "continue_frames": 12,
+        "rewind_back": 3,
+    }
+    print(
+        "phase 6 round-trip: save/load frames and audio match; "
+        "unknown version rejected; rewind restored frame 9; desktop and MCP fail loudly",
+        flush=True,
+    )
+    return result
+
+
+def gb_phase6(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase5-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase6-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -367,9 +530,12 @@ def gb_phase5(manifest: dict) -> dict:
     ]
     phase4 = [rec for rec in cases if phase4_required(rec)]
     phase4_pass = sum(1 for rec in phase4 if rec["status"] == "pass")
+    phase5 = [rec for rec in cases if phase5_required(rec)]
+    phase5_pass = sum(1 for rec in phase5 if rec["status"] == "pass")
     audio = compare_audio(manifest, tmp)
+    roundtrip = save_and_rewind_roundtrip(tmp)
     scoreboard = {
-        "phase": 5,
+        "phase": 6,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
@@ -380,37 +546,37 @@ def gb_phase5(manifest: dict) -> dict:
         "phase3_passing": phase3_pass,
         "phase4_required": len(phase4),
         "phase4_passing": phase4_pass,
-        "phase5_required": len(required),
-        "phase5_passing": required_pass,
-        "phase5_failing": required_fail,
+        "phase5_required": len(phase5),
+        "phase5_passing": phase5_pass,
+        "phase6_required": len(required),
+        "phase6_passing": required_pass,
+        "phase6_failing": required_fail,
         "oracle_exceptions": exceptions,
         "oracle_exception_results": exception_results,
         "audio": audio,
+        "roundtrip": roundtrip,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-5.json"
-    md_path = REPORTS / "phase-5.md"
+    json_path = REPORTS / "phase-6.json"
+    md_path = REPORTS / "phase-6.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     exception_bits = []
     for rec in exception_results:
         exception_bits.append(f"{rec['id']} ({rec['status']}: {rec['detail']})")
     lines = [
-        "# Phase 5 scoreboard",
+        "# Phase 6 scoreboard",
         "",
-        "Phase 5 implements the four audio channels, the frame sequencer,",
-        "stereo mixing, and sample capture. Blargg `dmg_sound`, `cgb_sound`,",
-        "and their single-test ROMs pass only when the framebuffer matches the",
-        "oracle at the checkpoint. SameSuite APU cases use the same framebuffer",
-        "gate, except `channel_4_freq_change` and `channel_1_sweep_restart_2`,",
-        "which are known oracle exceptions and are reported without being",
-        "treated as passes. A headless `dmg_sound` audio capture is compared",
-        "with the oracle after skipping the oracle boot ROM samples, using the",
-        "RMS and peak tolerances recorded in the manifest. The audio gate fails",
-        "if gb.blood is silent while the oracle is not. Earlier CPU, cartridge,",
-        "PPU, and CGB gates remain required. Desktop and MCP still fail loudly.",
-        "CGB mode targets revision E, matching the SameBoy oracle.",
-        "`boot_div-cgb0` stays excluded.",
+        "Phase 6 implements atomic battery saves, versioned `.bgb` save states,",
+        "and bounded rewind. Cartridge RAM and MBC3 RTC data are written by",
+        "temporary file plus rename. Save states record the format version,",
+        "the model, and the full machine state; an unknown version is rejected.",
+        "The gate is round-trip equality: after a save and load, subsequent",
+        "frames and audio match an uninterrupted run. Earlier CPU, cartridge,",
+        "PPU, CGB, and APU gates remain required. Known SameSuite oracle",
+        "exceptions stay reported separately and are not treated as passes.",
+        "Desktop and MCP still fail loudly. CGB mode targets revision E,",
+        "matching the SameBoy oracle. `boot_div-cgb0` stays excluded.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
@@ -419,8 +585,12 @@ def gb_phase5(manifest: dict) -> dict:
         f"- Phase 3 required: {scoreboard['phase3_passing']}/{scoreboard['phase3_required']}",
         f"- Phase 4 required: {scoreboard['phase4_passing']}/{scoreboard['phase4_required']}",
         f"- Phase 5 required: {scoreboard['phase5_passing']}/{scoreboard['phase5_required']}",
+        f"- Phase 6 required: {scoreboard['phase6_passing']}/{scoreboard['phase6_required']}",
         f"- Known oracle exceptions (reported separately): {', '.join(exception_bits)}",
         f"- Audio: rms {audio['rms']:.3f} / {audio['rms_max']:.3f}, max_abs {audio['max_abs']} / {audio['max_abs_limit']}",
+        "- Save/load round-trip: frames and audio match an uninterrupted run",
+        "- Unknown `.bgb` version: rejected",
+        "- Rewind: restored the earlier frame from the ring buffer",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -435,7 +605,8 @@ def gb_phase5(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 5 required passing: {required_pass}/{len(required)}; "
+        f"Phase 6 required passing: {required_pass}/{len(required)}; "
+        f"Phase 5 required passing: {phase5_pass}/{len(phase5)}; "
         f"Phase 4 required passing: {phase4_pass}/{len(phase4)}; "
         f"Phase 3 required passing: {phase3_pass}/{len(phase3)}; "
         f"Phase 2 required passing: {phase2_pass}/{len(phase2)}; "
@@ -443,7 +614,10 @@ def gb_phase5(manifest: dict) -> dict:
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 5 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 6 required cases failed: " + ", ".join(required_fail))
+    if phase5_pass != len(phase5):
+        failed = [rec["id"] for rec in phase5 if rec["status"] != "pass"]
+        raise SystemExit("Phase 5 required cases failed: " + ", ".join(failed))
     if phase4_pass != len(phase4):
         failed = [rec["id"] for rec in phase4 if rec["status"] != "pass"]
         raise SystemExit("Phase 4 required cases failed: " + ", ".join(failed))
@@ -481,7 +655,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase5(manifest)
+    gb_phase6(manifest)
     return 0
 
 

@@ -1,0 +1,108 @@
+namespace gb.codec
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated,
+    BadValue
+}
+
+pub struct Reader {
+    data: Vec<u8>,
+    pub at: u64
+}
+
+pub fn reader(move data: Vec<u8>) -> Reader {
+    Reader { data, at: 0 }
+}
+
+pub fn remaining(r: Reader) -> u64 {
+    if r.at >= r.data.len() {
+        0
+    } else {
+        r.data.len() - r.at
+    }
+}
+
+pub fn put_u8(mut out: Vec<u8>, v: u8) {
+    out.push_byte(v)
+}
+
+pub fn put_bool(mut out: Vec<u8>, v: bool) {
+    out.push_byte(if v { 1 } else { 0 })
+}
+
+pub fn put_u16(mut out: Vec<u8>, v: u16) {
+    out.push_u16_le(v)
+}
+
+pub fn put_u32(mut out: Vec<u8>, v: u32) {
+    out.push_u32_le(v)
+}
+
+pub fn put_u64(mut out: Vec<u8>, v: u64) {
+    out.push_u64_le(v)
+}
+
+pub fn put_vec(mut out: Vec<u8>, data: Vec<u8>) {
+    put_u32(mut out, data.len().to_u32())
+    out.push_bytes(data.view_of())
+}
+
+pub fn get_u8(mut r: Reader) -> u8 fails { Error } {
+    if r.at >= r.data.len() {
+        fail .Truncated
+    }
+    let v = r.data.byte(r.at)
+    r.at += 1
+    v
+}
+
+pub fn get_bool(mut r: Reader) -> bool fails { Error } {
+    let v = get_u8(mut r)?
+    if v == 0 {
+        false
+    } else if v == 1 {
+        true
+    } else {
+        fail .BadValue
+    }
+}
+
+pub fn get_u16(mut r: Reader) -> u16 fails { Error } {
+    let lo = get_u8(mut r)?
+    let hi = get_u8(mut r)?
+    lo.to_u16() | (hi.to_u16() << 8)
+}
+
+pub fn get_u32(mut r: Reader) -> u32 fails { Error } {
+    let b0 = get_u8(mut r)?
+    let b1 = get_u8(mut r)?
+    let b2 = get_u8(mut r)?
+    let b3 = get_u8(mut r)?
+    b0.to_u32() | (b1.to_u32() << 8) | (b2.to_u32() << 16) | (b3.to_u32() << 24)
+}
+
+pub fn get_u64(mut r: Reader) -> u64 fails { Error } {
+    let lo = get_u32(mut r)?
+    let hi = get_u32(mut r)?
+    lo.to_u64() | (hi.to_u64() << 32)
+}
+
+pub fn get_vec(mut r: Reader) -> Vec<u8> fails { Error } {
+    let n = get_u32(mut r)?.to_u64()
+    if remaining(r) < n {
+        fail .Truncated
+    }
+    let out = Vec.filled(n, 0u8)
+    for i in 0..n {
+        out.items.set(i, r.data.byte(r.at + i))
+    }
+    r.at += n
+    out
+}
+
+pub fn expect_end(r: Reader) -> () fails { Error } {
+    if r.at != r.data.len() {
+        fail .BadValue
+    }
+}

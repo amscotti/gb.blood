@@ -30,12 +30,24 @@ priv fn parse_u64_arg(text: str) -> u64 {
     std.num.parse_u64(text) ?? 0
 }
 
-priv fn run_headless(rom_path: str, model: str, frames: u64, dump_fb: str, dump_json: str, dump_audio: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    if model != "dmg" && model != "cgb" && model != "" {
-        return write_err("unknown model: $model\n")
+struct HeadlessOpts {
+    rom_path: str,
+    model: str,
+    frames: u64,
+    dump_fb: str,
+    dump_json: str,
+    dump_audio: str,
+    load_state: str,
+    save_state: str,
+    rewind_back: u64
+}
+
+priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if opts.model != "dmg" && opts.model != "cgb" && opts.model != "" {
+        return write_err("unknown model: ${opts.model}\n")
     }
-    let bytes = std.sys.Fs.read(rom_path) catch {
-        std.sys.IoError { .. } => return write_err("failed to read ROM: $rom_path\n")
+    let bytes = std.sys.Fs.read(opts.rom_path) catch {
+        std.sys.IoError { .. } => return write_err("failed to read ROM: ${opts.rom_path}\n")
     }
     let cart = gb.cartridge.load_image(bytes) catch {
         err => {
@@ -43,9 +55,17 @@ priv fn run_headless(rom_path: str, model: str, frames: u64, dump_fb: str, dump_
             return write_err("$msg\n")
         }
     }
-    let use_cgb = if model == "cgb" {
+    if gb.cartridge.has_battery(cart) {
+        gb.save.load_battery_file(mut cart, gb.save.battery_path(opts.rom_path)) catch {
+            err => {
+                let msg = gb.save.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+    }
+    let use_cgb = if opts.model == "cgb" {
         true
-    } else if model == "dmg" {
+    } else if opts.model == "dmg" {
         false
     } else {
         cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
@@ -63,10 +83,20 @@ priv fn run_headless(rom_path: str, model: str, frames: u64, dump_fb: str, dump_
             return write_err("$msg\n")
         }
     }
-    let target = if frames == 0 { 600 } else { frames }
-    if dump_audio != "" {
+    if opts.load_state != "" {
+        gb.save.read_state(mut machine, opts.load_state) catch {
+            err => {
+                let msg = gb.save.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+    }
+    let target = if opts.frames == 0 { 600 } else { opts.frames }
+    if opts.dump_audio != "" {
         gb.machine.set_audio_capture(mut machine, true)
     }
+    let rewind = gb.rewind.create(120)
+    let seen_frames = machine.frames
     while machine.frames < target {
         gb.cpu.step(mut machine) catch {
             err => {
@@ -74,33 +104,67 @@ priv fn run_headless(rom_path: str, model: str, frames: u64, dump_fb: str, dump_
                 return write_err("$msg\n")
             }
         }
+        if machine.frames != seen_frames {
+            gb.rewind.push(mut rewind, machine)
+            seen_frames = machine.frames
+            if gb.rewind.len(rewind) > gb.rewind.capacity(rewind) {
+                return write_err("rewind buffer exceeded its bound\n")
+            }
+        }
         if machine.cycles > target * 70224 * 8 + 2000000 {
             return write_err("emulation exceeded cycle budget\n")
         }
     }
-    if dump_fb != "" {
-        std.sys.Fs.write(dump_fb, gb.machine.framebuffer(machine)) catch {
+    if opts.rewind_back > 0 {
+        if opts.rewind_back >= gb.rewind.len(rewind) {
+            return write_err("rewind is past the buffered frames\n")
+        }
+        gb.rewind.restore(rewind, mut machine, opts.rewind_back) catch {
+            err => {
+                let msg = gb.rewind.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+    }
+    if opts.dump_fb != "" {
+        std.sys.Fs.write(opts.dump_fb, gb.machine.framebuffer(machine)) catch {
             std.sys.IoError { .. } => return write_err("failed to write framebuffer\n")
         }
     }
-    if dump_json != "" {
-        std.sys.write_text(dump_json, gb.machine.json_state(machine)) catch {
+    if opts.dump_json != "" {
+        std.sys.write_text(opts.dump_json, gb.machine.json_state(machine)) catch {
             std.sys.IoError { .. } => return write_err("failed to write json\n")
         }
     }
-    if dump_audio != "" {
-        std.sys.Fs.write(dump_audio, gb.machine.audio_bytes(machine)) catch {
+    if opts.dump_audio != "" {
+        std.sys.Fs.write(opts.dump_audio, gb.machine.audio_bytes(machine)) catch {
             std.sys.IoError { .. } => return write_err("failed to write audio\n")
+        }
+    }
+    if opts.save_state != "" {
+        gb.save.write_state(opts.save_state, machine) catch {
+            err => {
+                let msg = gb.save.error_text(err)
+                return write_err("$msg\n")
+            }
+        }
+    }
+    if gb.cartridge.has_battery(machine.cart) {
+        gb.save.write_battery(gb.save.battery_path(opts.rom_path), machine.cart, false) catch {
+            err => {
+                let msg = gb.save.error_text(err)
+                return write_err("$msg\n")
+            }
         }
     }
     0
 }
 
-/// Phase 5 entry point: `--version` succeeds; `--headless` runs the DMG/CGB CPU, PPU, and APU.
+/// Phase 6 entry point: `--version` succeeds; `--headless` runs the DMG/CGB machine with battery saves and save states.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.len() == 0 {
-        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] <rom>\n")
+        return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] <rom>\n")
     }
     let first = args[0].clone()
     if first == "--version" {
@@ -114,6 +178,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         let dump_fb = ""
         let dump_json = ""
         let dump_audio = ""
+        let load_state = ""
+        let save_state = ""
+        let rewind_back: u64 = 0
         let model = ""
         let rom = ""
         let i: u64 = 1
@@ -143,6 +210,24 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     return write_err("missing --dump-audio value\n")
                 }
                 dump_audio = args[i].clone()
+            } else if arg == "--load-state" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --load-state value\n")
+                }
+                load_state = args[i].clone()
+            } else if arg == "--save-state" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --save-state value\n")
+                }
+                save_state = args[i].clone()
+            } else if arg == "--rewind" {
+                i += 1
+                if i >= args.len() {
+                    return write_err("missing --rewind value\n")
+                }
+                rewind_back = parse_u64_arg(args[i].clone())
             } else if arg == "--model" {
                 i += 1
                 if i >= args.len() {
@@ -159,7 +244,17 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         if rom == "" {
             return write_err("missing ROM path\n")
         }
-        return run_headless(rom, model, frames, dump_fb, dump_json, dump_audio)
+        return run_headless(HeadlessOpts {
+            rom_path: rom,
+            model,
+            frames,
+            dump_fb,
+            dump_json,
+            dump_audio,
+            load_state,
+            save_state,
+            rewind_back
+        })
     }
     if first.starts_with("-") {
         return write_err("unknown option: $first\n")

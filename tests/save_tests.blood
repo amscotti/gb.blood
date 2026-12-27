@@ -1,0 +1,201 @@
+namespace gb
+
+priv fn save_blank_rom(cart_type: u8, ram_size: u8) -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "SAVE"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x147, cart_type)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, ram_size)
+    rom
+}
+
+priv fn boot_save(cart_type: u8, ram_size: u8) -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(save_blank_rom(cart_type, ram_size))?
+    gb.machine.boot(cart)?
+}
+
+priv fn save_run_frames(mut m: gb.machine.Machine, n: u64) -> () fails { gb.machine.Error } {
+    let target = m.frames + n
+    while m.frames < target {
+        gb.cpu.step(mut m)?
+    }
+}
+
+priv fn bytes_eq(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a.byte(i) != b.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn scratch_dir() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "/tmp/gb-blood-phase6"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+test "battery save writes RAM and MBC3 RTC then reloads them" {
+    provide { std.sys.SystemFs } {
+    let dir = scratch_dir()?
+    let path = "$dir/battery.sav"
+    let cart = gb.cartridge.load(save_blank_rom(0x10, 0x03))?
+    cart.write(0x0000, 0x0a)
+    cart.write(0x4000, 0x00)
+    cart.write(0xa000, 0x5a)
+    cart.write(0xa1ff, 0xc3)
+    cart.write(0x4000, 0x08)
+    cart.write(0xa000, 12)
+    cart.write(0x4000, 0x09)
+    cart.write(0xa000, 34)
+    cart.write(0x6000, 0x00)
+    cart.write(0x6000, 0x01)
+    gb.save.write_battery(path, cart, false)?
+    let loaded = gb.cartridge.load(save_blank_rom(0x10, 0x03))?
+    assert gb.save.load_battery_file(mut loaded, path)?
+    loaded.write(0x0000, 0x0a)
+    loaded.write(0x4000, 0x00)
+    assert loaded.read(0xa000) == 0x5a
+    assert loaded.read(0xa1ff) == 0xc3
+    loaded.write(0x4000, 0x08)
+    loaded.write(0x6000, 0x00)
+    loaded.write(0x6000, 0x01)
+    assert loaded.read(0xa000) == 12
+    loaded.write(0x4000, 0x09)
+    assert loaded.read(0xa000) == 34
+    assert gb.cartridge.rtc_live(loaded).seconds == 12
+    assert gb.cartridge.rtc_live(loaded).minutes == 34
+    }
+}
+
+test "interrupted battery save leaves the previous sav intact" {
+    provide { std.sys.SystemFs } {
+    let dir = scratch_dir()?
+    let path = "$dir/atomic.sav"
+    let cart = gb.cartridge.load(save_blank_rom(0x13, 0x02))?
+    cart.write(0x0000, 0x0a)
+    cart.write(0xa000, 0x11)
+    gb.save.write_battery(path, cart, false)?
+    let before = std.sys.Fs.read(path)?
+    cart.write(0xa000, 0x22)
+    let interrupted = try {
+        gb.save.write_battery(path, cart, true)?
+        false
+    } catch {
+        gb.save.Error.Interrupted => true,
+        gb.save.Error.Io => false,
+        gb.save.Error.NotBattery => false,
+        gb.save.Error.Battery(_) => false,
+        gb.save.Error.BadMagic => false,
+        gb.save.Error.UnknownVersion { .. } => false,
+        gb.save.Error.ModelMismatch => false,
+        gb.save.Error.Truncated => false,
+        gb.save.Error.BadState => false
+    }
+    assert interrupted
+    let after = std.sys.Fs.read(path)?
+    assert bytes_eq(before, after)
+    let loaded = gb.cartridge.load(save_blank_rom(0x13, 0x02))?
+    assert gb.save.load_battery_file(mut loaded, path)?
+    loaded.write(0x0000, 0x0a)
+    assert loaded.read(0xa000) == 0x11
+    }
+}
+
+test "versioned bgb state round-trips CPU bus mapper PPU APU timer and RTC" {
+    let m = boot_save(0x10, 0x03)?
+    gb.machine.write(mut m, 0x0000, 0x0a)
+    gb.machine.write(mut m, 0xa000, 0x77)
+    gb.machine.write(mut m, 0x4000, 0x08)
+    gb.machine.write(mut m, 0xa000, 21)
+    gb.machine.write(mut m, 0xc000, 0x42)
+    gb.machine.write(mut m, 0xff04, 0x00)
+    gb.machine.write(mut m, 0xff24, 0x77)
+    gb.machine.write(mut m, 0xff25, 0xf3)
+    gb.machine.write(mut m, 0xff26, 0x80)
+    save_run_frames(mut m, 3)?
+    let encoded = gb.save.encode_state(m)
+    assert encoded.byte(0) == 0x42
+    assert encoded.byte(1) == 0x47
+    assert encoded.byte(2) == 0x42
+    assert encoded.byte(3) == 0x31
+    let restored = boot_save(0x10, 0x03)?
+    gb.save.decode_state(mut restored, encoded)?
+    assert bytes_eq(gb.save.encode_state(restored), encoded)
+    assert restored.a == m.a
+    assert restored.f == m.f
+    assert restored.b == m.b
+    assert restored.c == m.c
+    assert restored.pc == m.pc
+    assert restored.sp == m.sp
+    assert restored.cycles == m.cycles
+    assert restored.frames == m.frames
+    assert gb.machine.read(mut restored, 0xc000) == 0x42
+    gb.machine.write(mut restored, 0x0000, 0x0a)
+    gb.machine.write(mut restored, 0x4000, 0x00)
+    assert gb.machine.read(mut restored, 0xa000) == 0x77
+    assert gb.cartridge.rtc_live(restored.cart).seconds == 21
+    assert bytes_eq(gb.machine.framebuffer(restored), gb.machine.framebuffer(m))
+}
+
+test "unknown bgb version is rejected with a clear error" {
+    let m = boot_save(0x00, 0x00)?
+    let encoded = gb.save.encode_state(m)
+    encoded.items.set(4, 99)
+    let restored = boot_save(0x00, 0x00)?
+    let message = try {
+        gb.save.decode_state(mut restored, encoded)?
+        ""
+    } catch {
+        err => gb.save.error_text(err)
+    }
+    assert message.contains("unsupported save state version")
+    assert message.contains("99")
+}
+
+test "loaded state continues with the same frames and audio as an uninterrupted run" {
+    let live = boot_save(0x00, 0x00)?
+    gb.machine.set_audio_capture(mut live, true)
+    gb.machine.write(mut live, 0xff26, 0x80)
+    gb.machine.write(mut live, 0xff11, 0x80)
+    gb.machine.write(mut live, 0xff12, 0xf3)
+    gb.machine.write(mut live, 0xff13, 0x00)
+    gb.machine.write(mut live, 0xff14, 0x87)
+    save_run_frames(mut live, 4)?
+    let saved = gb.save.encode_state(live)
+    save_run_frames(mut live, 3)?
+    let expect_fb = gb.machine.framebuffer(live)
+    let expect_audio = gb.machine.audio_bytes(live)
+    let resumed = boot_save(0x00, 0x00)?
+    gb.save.decode_state(mut resumed, saved)?
+    save_run_frames(mut resumed, 3)?
+    assert bytes_eq(gb.machine.framebuffer(resumed), expect_fb)
+    assert bytes_eq(gb.machine.audio_bytes(resumed), expect_audio)
+    assert resumed.cycles == live.cycles
+    assert resumed.frames == live.frames
+}
+
+test "rewind restores an earlier frame and stays within its bound" {
+    let m = boot_save(0x00, 0x00)?
+    let rewind = gb.rewind.create(3)
+    let frames: Vec<Vec<u8>> = []
+    for _ in 0..6 {
+        save_run_frames(mut m, 1)?
+        gb.rewind.push(mut rewind, m)
+        frames.push(gb.machine.framebuffer(m))
+        assert gb.rewind.len(rewind) <= gb.rewind.capacity(rewind)
+    }
+    assert gb.rewind.capacity(rewind) == 3
+    assert gb.rewind.len(rewind) == 3
+    gb.rewind.restore(rewind, mut m, 2)?
+    assert bytes_eq(gb.machine.framebuffer(m), frames[3])
+    save_run_frames(mut m, 1)?
+    assert bytes_eq(gb.machine.framebuffer(m), frames[4])
+}
