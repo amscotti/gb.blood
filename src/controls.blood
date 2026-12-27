@@ -1,0 +1,180 @@
+namespace gb.controls
+
+@derive(Copy)
+pub struct Map {
+    pub right: i32,
+    pub left: i32,
+    pub up: i32,
+    pub down: i32,
+    pub a: i32,
+    pub b: i32,
+    pub select: i32,
+    pub start: i32,
+    pub pad_right: i32,
+    pub pad_left: i32,
+    pub pad_up: i32,
+    pub pad_down: i32,
+    pub pad_a: i32,
+    pub pad_b: i32,
+    pub pad_select: i32,
+    pub pad_start: i32
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    BadJson,
+    UnknownKey { name: str },
+    UnknownPad { name: str }
+}
+
+pub fn error_text(err: Error) -> str {
+    match err {
+        .BadJson => "controls.json is malformed",
+        .UnknownKey { name } => "unknown keyboard mapping: $name",
+        .UnknownPad { name } => "unknown gamepad mapping: $name"
+    }
+}
+
+pub fn defaults() -> Map {
+    Map {
+        right: 79,
+        left: 80,
+        up: 82,
+        down: 81,
+        a: 29,
+        b: 27,
+        select: 42,
+        start: 40,
+        pad_right: 14,
+        pad_left: 13,
+        pad_up: 11,
+        pad_down: 12,
+        pad_a: 0,
+        pad_b: 1,
+        pad_select: 4,
+        pad_start: 6
+    }
+}
+
+priv fn key_code(name: str) -> i32 fails { Error } {
+    if name == "Right" { return 79 }
+    if name == "Left" { return 80 }
+    if name == "Down" { return 81 }
+    if name == "Up" { return 82 }
+    if name == "Return" || name == "Enter" { return 40 }
+    if name == "Backspace" { return 42 }
+    if name == "Escape" { return 41 }
+    if name == "Space" { return 44 }
+    if name == "LShift" { return 225 }
+    if name == "RShift" { return 229 }
+    if name.len() == 1 {
+        let c = name.byte(0)
+        if c >= 97 && c <= 122 {
+            return (4 + (c - 97)).to_i32()
+        }
+        if c >= 65 && c <= 90 {
+            return (4 + (c - 65)).to_i32()
+        }
+    }
+    fail .UnknownKey { name: name.clone() }
+}
+
+priv fn pad_code(name: str) -> i32 fails { Error } {
+    if name == "south" || name == "a" { return 0 }
+    if name == "east" || name == "b" { return 1 }
+    if name == "west" || name == "x" { return 2 }
+    if name == "north" || name == "y" { return 3 }
+    if name == "back" || name == "select" { return 4 }
+    if name == "start" { return 6 }
+    if name == "dpup" || name == "up" { return 11 }
+    if name == "dpdown" || name == "down" { return 12 }
+    if name == "dpleft" || name == "left" { return 13 }
+    if name == "dpright" || name == "right" { return 14 }
+    fail .UnknownPad { name: name.clone() }
+}
+
+priv fn apply_key(mut m: Map, field: str, name: str) -> () fails { Error } {
+    let code = key_code(name)?
+    if field == "right" { m.right = code }
+    else if field == "left" { m.left = code }
+    else if field == "up" { m.up = code }
+    else if field == "down" { m.down = code }
+    else if field == "a" { m.a = code }
+    else if field == "b" { m.b = code }
+    else if field == "select" { m.select = code }
+    else if field == "start" { m.start = code }
+}
+
+priv fn apply_pad(mut m: Map, field: str, name: str) -> () fails { Error } {
+    let code = pad_code(name)?
+    if field == "right" { m.pad_right = code }
+    else if field == "left" { m.pad_left = code }
+    else if field == "up" { m.pad_up = code }
+    else if field == "down" { m.pad_down = code }
+    else if field == "a" { m.pad_a = code }
+    else if field == "b" { m.pad_b = code }
+    else if field == "select" { m.pad_select = code }
+    else if field == "start" { m.pad_start = code }
+}
+
+priv fn read_group(cur: std.json.Cursor, mut m: Map, pad: bool) -> () fails { Error } {
+    let fields = ["right", "left", "up", "down", "a", "b", "select", "start"]
+    for field in fields {
+        let found = cur.opt_str(field) catch {
+            std.json.Bad { .. } => fail .BadJson
+        }
+        if found is .Some(name) {
+            if pad {
+                apply_pad(mut m, field, name)?
+            } else {
+                apply_key(mut m, field, name)?
+            }
+        }
+    }
+}
+
+/// Parse `controls.json`. Missing keys keep the default mapping.
+pub fn parse(text: str) -> Map fails { Error } {
+    let m = defaults()
+    let cur = std.json.Cursor.new(std.bytes.of_str(text))
+    let keyboard = cur.opt_field("keyboard") catch {
+        std.json.Bad { .. } => fail .BadJson
+    }
+    if keyboard is .Some(group) {
+        read_group(group, mut m, false)?
+    }
+    let gamepad = cur.opt_field("gamepad") catch {
+        std.json.Bad { .. } => fail .BadJson
+    }
+    if gamepad is .Some(group) {
+        read_group(group, mut m, true)?
+    }
+    m
+}
+
+pub fn load_file(path: str) -> Map needs { std.sys.Fs } fails { Error } {
+    let present = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => return defaults()
+    }
+    if !present {
+        return defaults()
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail .BadJson,
+        std.Malformed => fail .BadJson
+    }
+    parse(text)?
+}
+
+pub fn buttons_from_keys(map: Map, key_down: fn(i32) -> bool) -> u8 {
+    let buttons: u8 = 0
+    if key_down(map.right) { buttons = buttons | 0x01 }
+    if key_down(map.left) { buttons = buttons | 0x02 }
+    if key_down(map.up) { buttons = buttons | 0x04 }
+    if key_down(map.down) { buttons = buttons | 0x08 }
+    if key_down(map.a) { buttons = buttons | 0x10 }
+    if key_down(map.b) { buttons = buttons | 0x20 }
+    if key_down(map.select) { buttons = buttons | 0x40 }
+    if key_down(map.start) { buttons = buttons | 0x80 }
+    buttons
+}

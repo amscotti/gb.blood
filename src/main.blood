@@ -4,8 +4,8 @@ pub fn version_text() -> str {
     "gb 0.0.0\n"
 }
 
-pub fn not_implemented_text() -> str {
-    "emulator not implemented yet\n"
+pub fn mcp_not_implemented_text() -> str {
+    "MCP server is not implemented yet\n"
 }
 
 priv fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
@@ -160,8 +160,179 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
     0
 }
 
-/// Phase 6 entry point: `--version` succeeds; `--headless` runs the DMG/CGB machine with battery saves and save states.
+priv fn parse_i32_arg(text: str) -> i32 {
+    (std.num.parse_u64(text) ?? 0).to_i32()
+}
+
+priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.sdl.Sys } {
+    let rom = ""
+    let model = ""
+    let frames: u64 = 0
+    let dump_fb = ""
+    let dump_json = ""
+    let dump_present = ""
+    let controls_path = ""
+    let scale = "integer"
+    let fullscreen = false
+    let resize_w: i32 = 0
+    let resize_h: i32 = 0
+    let drop_path = ""
+    let open_dialog = false
+    let dialog_file = ""
+    let press_key: i32 = -1
+    let virtual_gamepad = false
+    let pad_button: i32 = -1
+    let stall_audio = false
+    let probe_path = ""
+    let leave_fullscreen = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--model" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --model value\n")
+            }
+            model = args[i].clone()
+        } else if arg == "--frames" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --frames value\n")
+            }
+            frames = parse_u64_arg(args[i].clone())
+        } else if arg == "--dump-fb" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --dump-fb value\n")
+            }
+            dump_fb = args[i].clone()
+        } else if arg == "--dump-json" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --dump-json value\n")
+            }
+            dump_json = args[i].clone()
+        } else if arg == "--dump-present" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --dump-present value\n")
+            }
+            dump_present = args[i].clone()
+        } else if arg == "--controls" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --controls value\n")
+            }
+            controls_path = args[i].clone()
+        } else if arg == "--scale" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --scale value\n")
+            }
+            scale = args[i].clone()
+            if scale != "integer" && scale != "aspect" {
+                return write_err("unknown scale mode: $scale\n")
+            }
+        } else if arg == "--fullscreen" {
+            fullscreen = true
+        } else if arg == "--leave-fullscreen" {
+            leave_fullscreen = true
+        } else if arg == "--resize" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --resize value\n")
+            }
+            let spec = args[i].clone()
+            let parts = spec.split("x")
+            if parts.len() != 2 {
+                return write_err("resize must be WIDTHxHEIGHT\n")
+            }
+            resize_w = parse_i32_arg(parts[0].clone())
+            resize_h = parse_i32_arg(parts[1].clone())
+        } else if arg == "--drop" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --drop value\n")
+            }
+            drop_path = args[i].clone()
+        } else if arg == "--open-dialog" {
+            open_dialog = true
+        } else if arg == "--dialog-file" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --dialog-file value\n")
+            }
+            dialog_file = args[i].clone()
+            open_dialog = true
+        } else if arg == "--press-key" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --press-key value\n")
+            }
+            press_key = parse_i32_arg(args[i].clone())
+        } else if arg == "--virtual-gamepad" {
+            virtual_gamepad = true
+        } else if arg == "--pad-button" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --pad-button value\n")
+            }
+            pad_button = parse_i32_arg(args[i].clone())
+            virtual_gamepad = true
+        } else if arg == "--stall-audio" {
+            stall_audio = true
+        } else if arg == "--probe" {
+            i += 1
+            if i >= args.len() {
+                return write_err("missing --probe value\n")
+            }
+            probe_path = args[i].clone()
+        } else if arg.starts_with("-") {
+            return write_err("unknown option: $arg\n")
+        } else {
+            rom = arg
+        }
+        i += 1
+    }
+    if rom == "" {
+        return write_err("missing ROM path\n")
+    }
+    if model != "" && model != "dmg" && model != "cgb" {
+        return write_err("unknown model: $model\n")
+    }
+    gb.frontend.run(gb.frontend.Options {
+        rom_path: rom,
+        model,
+        frames,
+        dump_fb,
+        dump_json,
+        dump_present,
+        controls_path,
+        scale,
+        fullscreen,
+        resize_w,
+        resize_h,
+        drop_path,
+        open_dialog,
+        dialog_file,
+        press_key,
+        virtual_gamepad,
+        pad_button,
+        stall_audio,
+        probe_path,
+        leave_fullscreen
+    }) catch {
+        err => {
+            let msg = gb.frontend.error_text(err)
+            return write_err("$msg\n")
+        }
+    }
+    0
+}
+
+/// Phase 7 entry point: `--version` succeeds; `gb <rom>` opens the SDL3 desktop front end; `--headless` runs without a window.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { gb.sdl.Sys } {
     let args = std.os.args()
     if args.len() == 0 {
         return write_err("usage: gb --version | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] <rom>\n")
@@ -171,7 +342,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
         return write_out(version_text())
     }
     if first == "--mcp" {
-        return write_err("MCP server is not implemented yet\n")
+        return write_err(mcp_not_implemented_text())
     }
     if first == "--headless" {
         let frames: u64 = 600
@@ -256,8 +427,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
             rewind_back
         })
     }
-    if first.starts_with("-") {
-        return write_err("unknown option: $first\n")
+    run_desktop(args)
     }
-    write_err(not_implemented_text())
 }

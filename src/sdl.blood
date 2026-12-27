@@ -1,0 +1,46 @@
+namespace gb.sdl
+
+extern service Sys {
+    fn init() -> i32 = "gb_sdl_init"
+    fn quit() = "gb_sdl_quit"
+    fn version() -> i32 = "gb_sdl_version"
+    fn open_window(width: i32, height: i32, fullscreen: i32) -> i32 = "gb_sdl_open_window"
+    fn set_fullscreen(on: i32) -> i32 = "gb_sdl_set_fullscreen"
+    fn is_fullscreen() -> i32 = "gb_sdl_is_fullscreen"
+    fn set_size(width: i32, height: i32) -> i32 = "gb_sdl_set_size"
+    fn window_w() -> i32 = "gb_sdl_window_w"
+    fn window_h() -> i32 = "gb_sdl_window_h"
+    fn set_scale_mode(mode: i32) -> i32 = "gb_sdl_set_scale_mode"
+    fn scale_mode() -> i32 = "gb_sdl_scale_mode"
+    fn present_rgb(rgb: [u8]) -> i32 = "gb_sdl_present_rgb"
+    fn dest_x() -> i32 = "gb_sdl_dest_x"
+    fn dest_y() -> i32 = "gb_sdl_dest_y"
+    fn dest_w() -> i32 = "gb_sdl_dest_w"
+    fn dest_h() -> i32 = "gb_sdl_dest_h"
+    fn present_w() -> i32 = "gb_sdl_present_w"
+    fn present_h() -> i32 = "gb_sdl_present_h"
+    fn read_present(mut rgb: [u8]) -> i32 = "gb_sdl_read_present_bytes"
+    fn poll() -> i32 = "gb_sdl_poll"
+    fn event_key() -> i32 = "gb_sdl_event_key"
+    fn event_down() -> i32 = "gb_sdl_event_down"
+    fn copy_event_path(mut buf: [u8]) -> i32 = "gb_sdl_copy_event_path"
+    fn key_down(scancode: i32) -> i32 = "gb_sdl_key_down"
+    fn gamepad_button(button: i32) -> i32 = "gb_sdl_gamepad_button"
+    fn gamepad_axis(axis: i32) -> i32 = "gb_sdl_gamepad_axis"
+    fn audio_start() -> i32 = "gb_sdl_audio_start"
+    fn audio_queue(data: [u8]) -> i32 = "gb_sdl_audio_queue"
+    fn audio_queued() -> i32 = "gb_sdl_audio_queued"
+    fn audio_bound() -> i32 = "gb_sdl_audio_bound"
+    fn audio_pause(pause: i32) -> i32 = "gb_sdl_audio_pause"
+    fn show_open_dialog() = "gb_sdl_show_open_dialog"
+    fn complete_dialog(path: [u8]) = "gb_sdl_complete_dialog"
+    fn inject_drop(path: [u8]) = "gb_sdl_inject_drop"
+    fn inject_key(scancode: i32, down: i32) = "gb_sdl_inject_key"
+    fn attach_virtual_gamepad() -> i32 = "gb_sdl_attach_virtual_gamepad"
+    fn virtual_button(button: i32, down: i32) -> i32 = "gb_sdl_virtual_button"
+    fn delay(ms: i32) = "gb_sdl_delay"
+}
+
+pub fn version_packed() -> i32 needs { Sys } {
+    Sys.version()
+}

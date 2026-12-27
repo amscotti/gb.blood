@@ -116,7 +116,9 @@ pub struct Apu {
     pending_env: u8,
     sample_acc: u64,
     capture: bool,
-    audio: Vec<u8>
+    audio: Vec<u8>,
+    live: bool,
+    live_audio: Vec<u8>
 }
 
 priv fn filled(n: u64, v: u8) -> Vec<u8> {
@@ -365,7 +367,9 @@ pub fn boot(cgb: bool, div: u16) -> Apu {
         pending_env: 0,
         sample_acc: 0,
         capture: false,
-        audio: []
+        audio: [],
+        live: false,
+        live_audio: []
     }
     a.ch1.dac = true
     a.ch1.volume = 0x0f
@@ -396,6 +400,36 @@ pub fn capturing(a: Apu) -> bool {
 
 pub fn audio_bytes(a: Apu) -> Vec<u8> {
     a.audio.clone()
+}
+
+/// Bound for the desktop drain queue: 250 ms of 48 kHz stereo s16.
+pub fn live_bound() -> u64 {
+    48000 * 4 / 4
+}
+
+pub fn set_live(mut a: Apu, on: bool) {
+    a.live = on
+    if on {
+        a.live_audio = []
+    }
+}
+
+pub fn live_len(a: Apu) -> u64 {
+    a.live_audio.len()
+}
+
+pub fn take_live(mut a: Apu) -> Vec<u8> {
+    std.mem.take(mut a.live_audio)
+}
+
+priv fn push_live(mut a: Apu, left: i16, right: i16) {
+    a.live_audio.push_u16_le(left.to_u16())
+    a.live_audio.push_u16_le(right.to_u16())
+    let bound = live_bound()
+    if a.live_audio.len() > bound {
+        let drop = a.live_audio.len() - bound
+        a.live_audio = a.live_audio.slice(drop, a.live_audio.len())
+    }
 }
 
 pub fn pcm12(a: Apu) -> u8 {
@@ -1102,13 +1136,18 @@ priv fn mix_side(a: Apu, left: bool) -> i16 {
 }
 
 priv fn emit_sample(mut a: Apu) {
-    if !a.capture {
+    if !a.capture && !a.live {
         return
     }
     let left = mix_side(a, true)
     let right = mix_side(a, false)
-    a.audio.push_u16_le(left.to_u16())
-    a.audio.push_u16_le(right.to_u16())
+    if a.capture {
+        a.audio.push_u16_le(left.to_u16())
+        a.audio.push_u16_le(right.to_u16())
+    }
+    if a.live {
+        push_live(mut a, left, right)
+    }
 }
 
 priv fn step_channels(mut a: Apu) {
@@ -1632,6 +1671,8 @@ pub fn decode(mut r: gb.codec.Reader) -> Apu fails { gb.codec.Error } {
         pending_env: gb.codec.get_u8(mut r)?,
         sample_acc: gb.codec.get_u64(mut r)?,
         capture: gb.codec.get_bool(mut r)?,
-        audio: gb.codec.get_vec(mut r)?
+        audio: gb.codec.get_vec(mut r)?,
+        live: false,
+        live_audio: []
     }
 }

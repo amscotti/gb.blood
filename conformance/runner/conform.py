@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Conformance runner and Phase 6 scoreboard writer."""
+"""Conformance runner and Phase 7 scoreboard writer."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
 import tempfile
+import time
+import zipfile
 from pathlib import Path
 
 from fetch import ROOT, fetch_all, require_protocol, validate_manifest
@@ -132,6 +135,10 @@ def phase5_required(case: dict) -> bool:
 
 def phase6_required(case: dict) -> bool:
     return phase5_required(case)
+
+
+def phase7_required(case: dict) -> bool:
+    return phase6_required(case)
 
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
@@ -264,7 +271,7 @@ def evaluate_case(case: dict, tmp: Path) -> dict:
         "status": status,
         "gb_exit": proc.returncode,
         "oracle_exception": bool(case.get("oracle_exception")),
-        "required": phase6_required(case),
+        "required": phase7_required(case),
         "detail": detail,
     }
 
@@ -478,10 +485,6 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
     if rewind_fb.read_bytes() != earlier_fb.read_bytes():
         raise SystemExit("phase 6 rewind did not restore the earlier frame")
 
-    desktop = subprocess.run([str(GB), str(rom)], text=True, capture_output=True, check=False)
-    desktop_text = ((desktop.stderr or "") + (desktop.stdout or "")).strip()
-    if desktop.returncode == 0 or "not implemented" not in desktop_text.lower():
-        raise SystemExit("desktop front end did not fail loudly: " + desktop_text)
     mcp = subprocess.run([str(GB), "--mcp"], text=True, capture_output=True, check=False)
     mcp_text = ((mcp.stderr or "") + (mcp.stdout or "")).strip()
     if mcp.returncode == 0 or "not implemented" not in mcp_text.lower():
@@ -492,7 +495,6 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
         "audio_roundtrip": True,
         "unknown_version_rejected": True,
         "rewind_restored_earlier_frame": True,
-        "desktop_fails_loudly": True,
         "mcp_fails_loudly": True,
         "save_frames": 8,
         "continue_frames": 12,
@@ -500,15 +502,412 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
     }
     print(
         "phase 6 round-trip: save/load frames and audio match; "
-        "unknown version rejected; rewind restored frame 9; desktop and MCP fail loudly",
+        "unknown version rejected; rewind restored frame 9; MCP fails loudly",
         flush=True,
     )
     return result
 
 
-def gb_phase6(manifest: dict) -> dict:
+def desktop_env() -> dict[str, str]:
+    env = os.environ.copy()
+    sdl_lib = Path("/usr/local/lib")
+    env["LD_LIBRARY_PATH"] = str(sdl_lib) + (
+        ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else ""
+    )
+    env.setdefault("SDL_AUDIODRIVER", "dummy")
+    if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+        env.setdefault("SDL_VIDEODRIVER", "dummy")
+    runtime = Path("/tmp/runtime-gb-blood")
+    runtime.mkdir(parents=True, exist_ok=True)
+    env.setdefault("XDG_RUNTIME_DIR", str(runtime))
+    env.setdefault("DISPLAY", ":1")
+    return env
+
+
+def run_desktop(args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(GB), *args],
+        text=True,
+        capture_output=True,
+        check=False,
+        env=desktop_env(),
+        timeout=timeout,
+    )
+
+
+def load_probe(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def recover_frame(present: bytes, probe: dict) -> bytes:
+    width = int(probe.get("present_w") or probe["window_w"])
+    height = int(probe.get("present_h") or probe["window_h"])
+    if len(present) != width * height * 3:
+        raise SystemExit(
+            f"phase 7 present dump size {len(present)} does not match {width}x{height}"
+        )
+    dest_x = 0
+    dest_y = 0
+    dest_w = width
+    dest_h = height
+    if width == int(probe["window_w"]) and height == int(probe["window_h"]):
+        dest_x = int(probe["dest_x"])
+        dest_y = int(probe["dest_y"])
+        dest_w = int(probe["dest_w"])
+        dest_h = int(probe["dest_h"])
+    if dest_w == 160 and dest_h == 144 and dest_x == 0 and dest_y == 0 and width == 160:
+        return present
+    out = bytearray(160 * 144 * 3)
+    for y in range(144):
+        src_y = dest_y + (y * dest_h) // 144
+        for x in range(160):
+            src_x = dest_x + (x * dest_w) // 160
+            src = (src_y * width + src_x) * 3
+            dst = (y * 160 + x) * 3
+            out[dst : dst + 3] = present[src : src + 3]
+    return bytes(out)
+
+
+def undistorted(probe: dict) -> bool:
+    dest_w = int(probe["dest_w"])
+    dest_h = int(probe["dest_h"])
+    if dest_w <= 0 or dest_h <= 0:
+        return False
+    return abs((dest_w / dest_h) - (160 / 144)) < 0.02
+
+
+def desktop_frontend_gate(tmp: Path) -> dict:
+    rom = isolated_rom(ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb", tmp, "phase7-acid2")
+    zip_path = tmp / "phase7-acid2.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.write(rom, "dmg-acid2.gb")
+
+    opened = subprocess.Popen(
+        [str(GB), str(rom)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=desktop_env(),
+    )
+    time.sleep(1.0)
+    if opened.poll() is not None:
+        err = (opened.stderr.read() if opened.stderr else "") + (
+            opened.stdout.read() if opened.stdout else ""
+        )
+        raise SystemExit("gb <rom> did not keep the SDL3 window open: " + err.strip())
+    opened.terminate()
+    try:
+        opened.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        opened.kill()
+        opened.wait(timeout=5)
+
+    headless_fb = tmp / "phase7-headless.rgb"
+    desktop_fb = tmp / "phase7-desktop.rgb"
+    headless = run_gb(["--model", "dmg", "--frames", "60", "--dump-fb", str(headless_fb), str(rom)])
+    if headless.returncode != 0:
+        raise SystemExit("phase 7 headless acid2 run failed")
+    probe_int = tmp / "phase7-integer.json"
+    present_path = tmp / "phase7-present.rgb"
+    integer = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "60",
+            "--scale",
+            "integer",
+            "--resize",
+            "500x400",
+            "--dump-fb",
+            str(desktop_fb),
+            "--dump-present",
+            str(present_path),
+            "--probe",
+            str(probe_int),
+            str(rom),
+        ]
+    )
+    if integer.returncode != 0:
+        raise SystemExit(
+            "phase 7 integer desktop run failed: "
+            + ((integer.stderr or "") + (integer.stdout or "")).strip()
+        )
+    if desktop_fb.read_bytes() != headless_fb.read_bytes():
+        raise SystemExit("phase 7 desktop framebuffer did not match the headless frame")
+    integer_probe = load_probe(probe_int)
+    recovered = recover_frame(present_path.read_bytes(), integer_probe)
+    if recovered != headless_fb.read_bytes():
+        raise SystemExit("phase 7 SDL3 present output did not match the headless frame")
+    if integer_probe.get("sdl") != 3004022:
+        raise SystemExit(f"phase 7 SDL version is {integer_probe.get('sdl')}, expected 3004022")
+    if not undistorted(integer_probe):
+        raise SystemExit("phase 7 integer scaling distorted the 160x144 image")
+    if int(integer_probe["dest_w"]) % 160 != 0 or int(integer_probe["dest_h"]) % 144 != 0:
+        raise SystemExit("phase 7 integer scaling did not use an integer multiple")
+    if int(integer_probe["window_w"]) != 500 or int(integer_probe["window_h"]) != 400:
+        raise SystemExit("phase 7 resize was not applied")
+
+    probe_aspect = tmp / "phase7-aspect.json"
+    aspect = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "8",
+            "--scale",
+            "aspect",
+            "--resize",
+            "500x400",
+            "--probe",
+            str(probe_aspect),
+            str(rom),
+        ]
+    )
+    if aspect.returncode != 0:
+        raise SystemExit("phase 7 aspect desktop run failed")
+    aspect_probe = load_probe(probe_aspect)
+    if not undistorted(aspect_probe):
+        raise SystemExit("phase 7 aspect scaling distorted the 160x144 image")
+    if int(aspect_probe["scale_mode"]) != 1:
+        raise SystemExit("phase 7 aspect scale mode was not applied after resize")
+
+    probe_fs = tmp / "phase7-fs.json"
+    fullscreen = run_desktop(
+        ["--model", "dmg", "--frames", "4", "--fullscreen", "--probe", str(probe_fs), str(rom)]
+    )
+    if fullscreen.returncode != 0:
+        raise SystemExit("phase 7 fullscreen run failed")
+    fs_probe = load_probe(probe_fs)
+    if int(fs_probe["fullscreen"]) != 1:
+        raise SystemExit("phase 7 fullscreen was not entered")
+    if not undistorted(fs_probe):
+        raise SystemExit("phase 7 fullscreen scaling distorted the image")
+
+    probe_fs_back = tmp / "phase7-fs-back.json"
+    fullscreen_back = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--fullscreen",
+            "--leave-fullscreen",
+            "--probe",
+            str(probe_fs_back),
+            str(rom),
+        ]
+    )
+    if fullscreen_back.returncode != 0:
+        raise SystemExit("phase 7 fullscreen return run failed")
+    fs_back_probe = load_probe(probe_fs_back)
+    if int(fs_back_probe["fullscreen"]) != 0:
+        raise SystemExit("phase 7 window did not leave fullscreen")
+    if not undistorted(fs_back_probe):
+        raise SystemExit("phase 7 windowed scaling distorted the image after fullscreen")
+
+    starter = isolated_rom(
+        ROOT / "conformance" / "roms" / "acid2" / "cgb-acid2.gbc", tmp, "phase7-starter"
+    )
+    starter_fb = tmp / "phase7-starter.rgb"
+    starter_run = run_gb(
+        ["--model", "cgb", "--frames", "60", "--dump-fb", str(starter_fb), str(starter)]
+    )
+    if starter_run.returncode != 0:
+        raise SystemExit("phase 7 starter cgb-acid2 run failed")
+    if starter_fb.read_bytes() == headless_fb.read_bytes():
+        raise SystemExit("phase 7 starter frame matched dmg-acid2; drop/dialog check is not distinct")
+
+    drop_fb = tmp / "phase7-drop.rgb"
+    drop = run_desktop(
+        [
+            "--frames",
+            "60",
+            "--drop",
+            str(zip_path),
+            "--dump-fb",
+            str(drop_fb),
+            str(starter),
+        ]
+    )
+    if drop.returncode != 0:
+        raise SystemExit("phase 7 drag-and-drop zip load failed")
+    if drop_fb.read_bytes() != headless_fb.read_bytes():
+        raise SystemExit("phase 7 dropped zip did not produce the acid2 frame")
+
+    dialog_fb = tmp / "phase7-dialog.rgb"
+    dialog = run_desktop(
+        [
+            "--frames",
+            "60",
+            "--dialog-file",
+            str(zip_path),
+            "--dump-fb",
+            str(dialog_fb),
+            str(starter),
+        ]
+    )
+    if dialog.returncode != 0:
+        raise SystemExit(
+            "phase 7 Open dialog zip load failed: "
+            + ((dialog.stderr or "") + (dialog.stdout or "")).strip()
+        )
+    if dialog_fb.read_bytes() != headless_fb.read_bytes():
+        raise SystemExit("phase 7 Open dialog zip did not produce the acid2 frame")
+
+    probe_key = tmp / "phase7-key.json"
+    keyed = run_desktop(
+        ["--model", "dmg", "--frames", "4", "--press-key", "29", "--probe", str(probe_key), str(rom)]
+    )
+    if keyed.returncode != 0:
+        raise SystemExit("phase 7 keyboard run failed")
+    key_probe = load_probe(probe_key)
+    if int(key_probe["buttons"]) & 0x10 == 0:
+        raise SystemExit("phase 7 keyboard A did not reach the joypad")
+
+    controls = tmp / "controls.json"
+    controls.write_text('{"keyboard":{"a":"Q"},"gamepad":{"a":"west"}}\n')
+    probe_remap = tmp / "phase7-remap.json"
+    remapped = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--controls",
+            str(controls),
+            "--press-key",
+            "20",
+            "--probe",
+            str(probe_remap),
+            str(rom),
+        ]
+    )
+    if remapped.returncode != 0:
+        raise SystemExit("phase 7 controls.json remap run failed")
+    remap_probe = load_probe(probe_remap)
+    if int(remap_probe["buttons"]) != 0x10:
+        raise SystemExit("phase 7 controls.json did not remap keyboard A")
+    probe_old = tmp / "phase7-old-key.json"
+    old_key = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--controls",
+            str(controls),
+            "--press-key",
+            "29",
+            "--probe",
+            str(probe_old),
+            str(rom),
+        ]
+    )
+    if old_key.returncode != 0:
+        raise SystemExit("phase 7 remapped default-key run failed")
+    if int(load_probe(probe_old)["buttons"]) & 0x10:
+        raise SystemExit("phase 7 default keyboard A still fired after remap")
+
+    probe_pad = tmp / "phase7-pad.json"
+    padded = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--pad-button",
+            "0",
+            "--probe",
+            str(probe_pad),
+            str(rom),
+        ]
+    )
+    if padded.returncode != 0:
+        raise SystemExit("phase 7 gamepad run failed")
+    pad_probe = load_probe(probe_pad)
+    if int(pad_probe["buttons"]) & 0x10 == 0:
+        raise SystemExit("phase 7 gamepad A did not reach the joypad")
+
+    probe_pad_remap = tmp / "phase7-pad-remap.json"
+    pad_remap = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--controls",
+            str(controls),
+            "--pad-button",
+            "2",
+            "--probe",
+            str(probe_pad_remap),
+            str(rom),
+        ]
+    )
+    if pad_remap.returncode != 0:
+        raise SystemExit("phase 7 gamepad remap run failed")
+    pad_remap_probe = load_probe(probe_pad_remap)
+    if int(pad_remap_probe["buttons"]) != 0x10:
+        raise SystemExit("phase 7 controls.json did not remap gamepad A")
+
+    probe_stall = tmp / "phase7-stall.json"
+    stalled = run_desktop(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "90",
+            "--stall-audio",
+            "--probe",
+            str(probe_stall),
+            str(rom),
+        ]
+    )
+    if stalled.returncode != 0:
+        raise SystemExit("phase 7 stalled audio run failed")
+    stall_probe = load_probe(probe_stall)
+    if int(stall_probe["audio_queued"]) > int(stall_probe["audio_bound"]):
+        raise SystemExit("phase 7 audio queue grew past its bound")
+    if int(stall_probe["audio_live"]) > int(stall_probe["audio_live_bound"]):
+        raise SystemExit("phase 7 live audio buffer grew past its bound")
+
+    mcp = subprocess.run([str(GB), "--mcp"], text=True, capture_output=True, check=False)
+    mcp_text = ((mcp.stderr or "") + (mcp.stdout or "")).strip()
+    if mcp.returncode == 0 or "not implemented" not in mcp_text.lower():
+        raise SystemExit("MCP server did not fail loudly: " + mcp_text)
+
+    result = {
+        "window_opened": True,
+        "integer_undistorted": True,
+        "aspect_undistorted": True,
+        "resize_applied": True,
+        "fullscreen": True,
+        "fullscreen_back": True,
+        "drop_zip": True,
+        "open_dialog_zip": True,
+        "keyboard": True,
+        "gamepad": True,
+        "controls_json": True,
+        "audio_queue_bounded": True,
+        "mcp_fails_loudly": True,
+        "sdl_version": 3004022,
+        "integer_dest": [integer_probe["dest_w"], integer_probe["dest_h"]],
+        "aspect_dest": [aspect_probe["dest_w"], aspect_probe["dest_h"]],
+        "stall_queued": stall_probe["audio_queued"],
+        "stall_bound": stall_probe["audio_bound"],
+    }
+    print(
+        "phase 7 desktop: window, fullscreen, integer/aspect scaling, drop, "
+        "Open dialog, keyboard, gamepad, controls.json, bounded audio; MCP fails loudly",
+        flush=True,
+    )
+    return result
+
+
+def gb_phase7(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase6-conform-"))
+    tmp = Path(tempfile.mkdtemp(prefix="phase7-conform-"))
     cases = []
     for case in manifest["cases"]:
         rec = evaluate_case(case, tmp)
@@ -534,8 +933,11 @@ def gb_phase6(manifest: dict) -> dict:
     phase5_pass = sum(1 for rec in phase5 if rec["status"] == "pass")
     audio = compare_audio(manifest, tmp)
     roundtrip = save_and_rewind_roundtrip(tmp)
+    desktop = desktop_frontend_gate(tmp)
+    phase6 = [rec for rec in cases if phase6_required(rec)]
+    phase6_pass = sum(1 for rec in phase6 if rec["status"] == "pass")
     scoreboard = {
-        "phase": 6,
+        "phase": 7,
         "engine": "gb",
         "cases": len(cases),
         "passing": passing,
@@ -548,35 +950,37 @@ def gb_phase6(manifest: dict) -> dict:
         "phase4_passing": phase4_pass,
         "phase5_required": len(phase5),
         "phase5_passing": phase5_pass,
-        "phase6_required": len(required),
-        "phase6_passing": required_pass,
-        "phase6_failing": required_fail,
+        "phase6_required": len(phase6),
+        "phase6_passing": phase6_pass,
+        "phase7_required": len(required),
+        "phase7_passing": required_pass,
+        "phase7_failing": required_fail,
         "oracle_exceptions": exceptions,
         "oracle_exception_results": exception_results,
         "audio": audio,
         "roundtrip": roundtrip,
+        "desktop": desktop,
         "results": cases,
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
-    json_path = REPORTS / "phase-6.json"
-    md_path = REPORTS / "phase-6.md"
+    json_path = REPORTS / "phase-7.json"
+    md_path = REPORTS / "phase-7.md"
     json_path.write_text(json.dumps(scoreboard, indent=2) + "\n")
     exception_bits = []
     for rec in exception_results:
         exception_bits.append(f"{rec['id']} ({rec['status']}: {rec['detail']})")
     lines = [
-        "# Phase 6 scoreboard",
+        "# Phase 7 scoreboard",
         "",
-        "Phase 6 implements atomic battery saves, versioned `.bgb` save states,",
-        "and bounded rewind. Cartridge RAM and MBC3 RTC data are written by",
-        "temporary file plus rename. Save states record the format version,",
-        "the model, and the full machine state; an unknown version is rejected.",
-        "The gate is round-trip equality: after a save and load, subsequent",
-        "frames and audio match an uninterrupted run. Earlier CPU, cartridge,",
-        "PPU, CGB, and APU gates remain required. Known SameSuite oracle",
-        "exceptions stay reported separately and are not treated as passes.",
-        "Desktop and MCP still fail loudly. CGB mode targets revision E,",
-        "matching the SameBoy oracle. `boot_div-cgb0` stays excluded.",
+        "Phase 7 implements the SDL3 3.4.22 desktop front end: a resizable",
+        "window, fullscreen, integer and aspect-preserving scaling, drag-and-drop",
+        "and an Open dialog, keyboard and gamepad input, `controls.json`",
+        "remapping, and a bounded audio queue. The emulation core stays free of",
+        "SDL calls and headless-capable. Earlier CPU, cartridge, PPU, CGB, APU,",
+        "and save gates remain required. Known SameSuite oracle exceptions stay",
+        "reported separately and are not treated as passes. MCP still fails",
+        "loudly. CGB mode targets revision E, matching the SameBoy oracle.",
+        "`boot_div-cgb0` stays excluded.",
         "",
         f"- Cases: {scoreboard['cases']}",
         f"- Passing: {scoreboard['passing']}",
@@ -586,11 +990,14 @@ def gb_phase6(manifest: dict) -> dict:
         f"- Phase 4 required: {scoreboard['phase4_passing']}/{scoreboard['phase4_required']}",
         f"- Phase 5 required: {scoreboard['phase5_passing']}/{scoreboard['phase5_required']}",
         f"- Phase 6 required: {scoreboard['phase6_passing']}/{scoreboard['phase6_required']}",
+        f"- Phase 7 required: {scoreboard['phase7_passing']}/{scoreboard['phase7_required']}",
         f"- Known oracle exceptions (reported separately): {', '.join(exception_bits)}",
         f"- Audio: rms {audio['rms']:.3f} / {audio['rms_max']:.3f}, max_abs {audio['max_abs']} / {audio['max_abs_limit']}",
         "- Save/load round-trip: frames and audio match an uninterrupted run",
         "- Unknown `.bgb` version: rejected",
         "- Rewind: restored the earlier frame from the ring buffer",
+        "- SDL3 desktop: window, fullscreen, both scaling modes, drop, Open dialog, keyboard, gamepad, controls.json, bounded audio",
+        "- MCP: fails loudly",
         "",
         "| Case | Suite | Tier | Model | Protocol | Status |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -605,7 +1012,8 @@ def gb_phase6(manifest: dict) -> dict:
     md_path.write_text("\n".join(lines))
     print(f"wrote {md_path.relative_to(ROOT)} and {json_path.relative_to(ROOT)}", flush=True)
     print(
-        f"Phase 6 required passing: {required_pass}/{len(required)}; "
+        f"Phase 7 required passing: {required_pass}/{len(required)}; "
+        f"Phase 6 required passing: {phase6_pass}/{len(phase6)}; "
         f"Phase 5 required passing: {phase5_pass}/{len(phase5)}; "
         f"Phase 4 required passing: {phase4_pass}/{len(phase4)}; "
         f"Phase 3 required passing: {phase3_pass}/{len(phase3)}; "
@@ -614,7 +1022,10 @@ def gb_phase6(manifest: dict) -> dict:
         flush=True,
     )
     if required_fail:
-        raise SystemExit("Phase 6 required cases failed: " + ", ".join(required_fail))
+        raise SystemExit("Phase 7 required cases failed: " + ", ".join(required_fail))
+    if phase6_pass != len(phase6):
+        failed = [rec["id"] for rec in phase6 if rec["status"] != "pass"]
+        raise SystemExit("Phase 6 required cases failed: " + ", ".join(failed))
     if phase5_pass != len(phase5):
         failed = [rec["id"] for rec in phase5 if rec["status"] != "pass"]
         raise SystemExit("Phase 5 required cases failed: " + ", ".join(failed))
@@ -655,7 +1066,7 @@ def main() -> int:
     version = subprocess.run([str(GB), "--version"], text=True, capture_output=True, check=False)
     if version.returncode != 0:
         raise SystemExit("gb --version failed")
-    gb_phase6(manifest)
+    gb_phase7(manifest)
     return 0
 
 

@@ -142,6 +142,7 @@ pub struct Machine {
     fb: Vec<u8>,
     pub serial: Vec<u8>,
     joyp_select: u8,
+    joyp_buttons: u8,
     vbk: u8,
     svbk: u8,
     key1: u8,
@@ -375,6 +376,7 @@ pub fn boot_model(move cart: gb.cartridge.Cartridge, cgb: bool) -> Machine fails
         fb: filled(FB_LEN, 0xff),
         serial: [],
         joyp_select: if cgb { 0x30 } else { 0x00 },
+        joyp_buttons: 0,
         vbk: 0,
         svbk: 1,
         key1: 0,
@@ -426,6 +428,22 @@ pub fn audio_bytes(m: Machine) -> Vec<u8> {
     gb.apu.audio_bytes(m.apu)
 }
 
+pub fn set_audio_live(mut m: Machine, on: bool) {
+    gb.apu.set_live(mut m.apu, on)
+}
+
+pub fn audio_live_len(m: Machine) -> u64 {
+    gb.apu.live_len(m.apu)
+}
+
+pub fn take_audio_live(mut m: Machine) -> Vec<u8> {
+    gb.apu.take_live(mut m.apu)
+}
+
+pub fn audio_live_bound() -> u64 {
+    gb.apu.live_bound()
+}
+
 pub fn json_state(m: Machine) -> str {
     let s = ""
     s.push("{\"a\":")
@@ -455,7 +473,11 @@ pub fn json_state(m: Machine) -> str {
         }
         s.push_u64(m.serial[i].to_u64())
     }
-    s.push("]}\n")
+    s.push("],\"p1\":")
+    s.push_u64(joyp_read(m).to_u64())
+    s.push(",\"buttons\":")
+    s.push_u64(m.joyp_buttons.to_u64())
+    s.push("}\n")
     s
 }
 
@@ -1277,12 +1299,53 @@ priv fn joyp_read(m: Machine) -> u8 {
     let sel = m.joyp_select
     let low: u8 = 0x0f
     if (sel & 0x10) == 0 {
-        low = low & 0x0f
+        if (m.joyp_buttons & 0x01) != 0 {
+            low = low & 0x0e
+        }
+        if (m.joyp_buttons & 0x02) != 0 {
+            low = low & 0x0d
+        }
+        if (m.joyp_buttons & 0x04) != 0 {
+            low = low & 0x0b
+        }
+        if (m.joyp_buttons & 0x08) != 0 {
+            low = low & 0x07
+        }
     }
     if (sel & 0x20) == 0 {
-        low = low & 0x0f
+        if (m.joyp_buttons & 0x10) != 0 {
+            low = low & 0x0e
+        }
+        if (m.joyp_buttons & 0x20) != 0 {
+            low = low & 0x0d
+        }
+        if (m.joyp_buttons & 0x40) != 0 {
+            low = low & 0x0b
+        }
+        if (m.joyp_buttons & 0x80) != 0 {
+            low = low & 0x07
+        }
     }
     0xc0 | sel | low
+}
+
+/// Pressed buttons: bit 0 Right, 1 Left, 2 Up, 3 Down, 4 A, 5 B, 6 Select, 7 Start.
+pub fn set_buttons(mut m: Machine, buttons: u8) {
+    let before = joyp_read(m)
+    m.joyp_buttons = buttons
+    let after = joyp_read(m)
+    m.io.items.set(0x00, after)
+    if ((before & 0x0f) & ((after & 0x0f) ^ 0x0f)) != 0 {
+        request_irq(mut m, 4)
+    }
+}
+
+pub fn buttons(m: Machine) -> u8 {
+    m.joyp_buttons
+}
+
+pub fn p1(m: Machine) -> u8 {
+    joyp_read(m)
 }
 
 priv fn apu_read(m: Machine, reg: u8) -> u8 {
@@ -1516,8 +1579,13 @@ priv fn write_io(mut m: Machine, addr: u16, value: u8) {
     let r = (addr.to_u64() & 0x7f).to_u8()
     match r {
         0x00 => {
+            let before = joyp_read(m)
             m.joyp_select = value & 0x30
-            m.io.items.set(0x00, 0xc0 | m.joyp_select | 0x0f)
+            let after = joyp_read(m)
+            m.io.items.set(0x00, after)
+            if ((before & 0x0f) & ((after & 0x0f) ^ 0x0f)) != 0 {
+                request_irq(mut m, 4)
+            }
         },
         0x01 => m.io.items.set(0x01, value),
         0x02 => {
@@ -1920,6 +1988,7 @@ pub fn encode_state(m: Machine) -> Vec<u8> {
     gb.codec.put_vec(mut out, m.fb)
     gb.codec.put_vec(mut out, m.serial)
     gb.codec.put_u8(mut out, m.joyp_select)
+    gb.codec.put_u8(mut out, m.joyp_buttons)
     gb.codec.put_u8(mut out, m.vbk)
     gb.codec.put_u8(mut out, m.svbk)
     gb.codec.put_u8(mut out, m.key1)
@@ -2018,6 +2087,7 @@ pub fn decode_state(mut m: Machine, move data: Vec<u8>) -> () fails { gb.codec.E
     m.fb = take_sized(mut r, FB_LEN)?
     m.serial = gb.codec.get_vec(mut r)?
     m.joyp_select = gb.codec.get_u8(mut r)?
+    m.joyp_buttons = gb.codec.get_u8(mut r)?
     m.vbk = gb.codec.get_u8(mut r)?
     m.svbk = gb.codec.get_u8(mut r)?
     m.key1 = gb.codec.get_u8(mut r)?
