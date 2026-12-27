@@ -418,6 +418,10 @@ pub fn set_audio_capture(mut m: Machine, on: bool) {
     gb.apu.set_capture(mut m.apu, on)
 }
 
+pub fn audio_capturing(m: Machine) -> bool {
+    gb.apu.capturing(m.apu)
+}
+
 pub fn audio_bytes(m: Machine) -> Vec<u8> {
     gb.apu.audio_bytes(m.apu)
 }

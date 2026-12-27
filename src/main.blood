@@ -92,7 +92,7 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         }
     }
     let target = if opts.frames == 0 { 600 } else { opts.frames }
-    if opts.dump_audio != "" {
+    if opts.dump_audio != "" && !gb.machine.audio_capturing(machine) {
         gb.machine.set_audio_capture(mut machine, true)
     }
     let rewind = gb.rewind.create(120)

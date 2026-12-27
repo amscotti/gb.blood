@@ -383,14 +383,15 @@ pub fn boot(cgb: bool, div: u16) -> Apu {
 }
 
 pub fn set_capture(mut a: Apu, on: bool) {
-    if on && a.capture {
-        return
-    }
     a.capture = on
     if on {
         a.audio = []
         a.sample_acc = 0
     }
+}
+
+pub fn capturing(a: Apu) -> bool {
+    a.capture
 }
 
 pub fn audio_bytes(a: Apu) -> Vec<u8> {
