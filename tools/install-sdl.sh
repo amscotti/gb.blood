@@ -24,23 +24,58 @@ materialize_libs() {
         cp "$libdir/libSDL3.so.0.4.22" "$libdir/libSDL3.so"
         cp "$libdir/libSDL3.so.0.4.22" "$libdir/libSDL3.so.0"
     fi
+    if [ -f "$libdir/libSDL3.0.dylib" ]; then
+        rm -f "$libdir/libSDL3.dylib"
+        cp "$libdir/libSDL3.0.dylib" "$libdir/libSDL3.dylib"
+    fi
 }
 
 install_system_libs() {
-    if [ -f /usr/local/lib/libSDL3.so.0.4.22 ] && [ -f /usr/local/include/SDL3/SDL.h ]; then
+    if [ ! -f "$DEST/lib/libSDL3.so.0.4.22" ] && [ ! -f "$DEST/lib/libSDL3.0.dylib" ]; then
         return 0
     fi
-    if [ ! -f "$DEST/lib/libSDL3.so.0.4.22" ]; then
+    if [ -f "$DEST/lib/libSDL3.so.0.4.22" ]; then
+        if [ -f /usr/local/lib/libSDL3.so.0.4.22 ] && [ -f /usr/local/include/SDL3/SDL.h ]; then
+            return 0
+        fi
+        if command -v sudo >/dev/null 2>&1; then
+            sudo mkdir -p /usr/local/lib /usr/local/include
+            sudo cp -a "$DEST/include/SDL3" /usr/local/include/
+            sudo cp "$DEST/lib/libSDL3.so.0.4.22" /usr/local/lib/libSDL3.so.0.4.22
+            sudo ln -sfn libSDL3.so.0.4.22 /usr/local/lib/libSDL3.so.0
+            sudo ln -sfn libSDL3.so.0 /usr/local/lib/libSDL3.so
+            sudo ldconfig
+        fi
         return 0
     fi
+    # macOS: the Blood test harness runs binaries from temp directories with a
+    # scrubbed environment, so the pinned dylib must sit on an allowed rpath
+    # directory. Use a versioned subdirectory so a Homebrew SDL3 install is never
+    # shadowed or overwritten.
+    for base in /opt/homebrew/lib /usr/local/lib; do
+        if [ -w "$base" ]; then
+            sysdir="$base/gb-blood-sdl3-3.4.22"
+            mkdir -p "$sysdir"
+            if ! cmp -s "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.0.dylib" 2>/dev/null; then
+                rm -f "$sysdir/libSDL3.0.dylib" "$sysdir/libSDL3.dylib"
+                cp "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.0.dylib"
+                cp "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.dylib"
+            fi
+            return 0
+        fi
+    done
     if command -v sudo >/dev/null 2>&1; then
-        sudo mkdir -p /usr/local/lib /usr/local/include
-        sudo cp -a "$DEST/include/SDL3" /usr/local/include/
-        sudo cp "$DEST/lib/libSDL3.so.0.4.22" /usr/local/lib/libSDL3.so.0.4.22
-        sudo ln -sfn libSDL3.so.0.4.22 /usr/local/lib/libSDL3.so.0
-        sudo ln -sfn libSDL3.so.0 /usr/local/lib/libSDL3.so
-        sudo ldconfig
+        sysdir=/usr/local/lib/gb-blood-sdl3-3.4.22
+        if ! sudo cmp -s "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.0.dylib" 2>/dev/null; then
+            sudo mkdir -p "$sysdir"
+            sudo rm -f "$sysdir/libSDL3.0.dylib" "$sysdir/libSDL3.dylib"
+            sudo cp "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.0.dylib"
+            sudo cp "$DEST/lib/libSDL3.0.dylib" "$sysdir/libSDL3.dylib"
+        fi
+        return 0
     fi
+    echo "cannot install pinned SDL3 dylib: no writable /opt/homebrew/lib or /usr/local/lib and no sudo" >&2
+    return 1
 }
 
 if [ -f "$DEST/include/SDL3/SDL_version.h" ]; then

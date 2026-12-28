@@ -29,7 +29,7 @@ test "malformed input script fails loudly" {
     assert message.contains("malformed")
 }
 
-test "PNG screenshot starts with the PNG signature" {
+test "PNG screenshot has signature, 160x144 IHDR, IDAT, and IEND chunks" {
     let rgb = Vec.filled(160 * 144 * 3, 0u8)
     let png = gb.png.encode_rgb(rgb)
     assert png.len() > 8
@@ -37,6 +37,13 @@ test "PNG screenshot starts with the PNG signature" {
     assert png.byte(1) == 0x50
     assert png.byte(2) == 0x4e
     assert png.byte(3) == 0x47
+    assert png.byte(4) == 0x0d && png.byte(5) == 0x0a && png.byte(6) == 0x1a && png.byte(7) == 0x0a
+    assert png.byte(12) == 0x49 && png.byte(13) == 0x48 && png.byte(14) == 0x44 && png.byte(15) == 0x52
+    assert png.byte(16) == 0 && png.byte(17) == 0 && png.byte(18) == 0 && png.byte(19) == 160
+    assert png.byte(20) == 0 && png.byte(21) == 0 && png.byte(22) == 0 && png.byte(23) == 144
+    assert png.byte(24) == 8 && png.byte(25) == 2
+    let n = png.len()
+    assert png.byte(n - 8) == 0x49 && png.byte(n - 7) == 0x45 && png.byte(n - 6) == 0x4e && png.byte(n - 5) == 0x44
 }
 
 test "base64 encodes a short buffer" {
@@ -52,6 +59,14 @@ test "WAV capture wraps PCM with a RIFF header" {
     assert wav.byte(2) == 0x46
     assert wav.byte(3) == 0x46
     assert wav.len() == 44 + 8
+    assert wav.byte(8) == 0x57 && wav.byte(9) == 0x41 && wav.byte(10) == 0x56 && wav.byte(11) == 0x45
+    assert wav.byte(12) == 0x66 && wav.byte(13) == 0x6d && wav.byte(14) == 0x74 && wav.byte(15) == 0x20
+    assert wav.byte(20) == 1 && wav.byte(21) == 0
+    assert wav.byte(22) == 2 && wav.byte(23) == 0
+    assert wav.byte(24) == 0x80 && wav.byte(25) == 0xbb && wav.byte(26) == 0 && wav.byte(27) == 0
+    assert wav.byte(28) == 0 && wav.byte(29) == 0xee && wav.byte(30) == 0x02 && wav.byte(31) == 0
+    assert wav.byte(32) == 4 && wav.byte(34) == 16
+    assert wav.byte(40) == 8 && wav.byte(44) == 0
 }
 
 test "headless input changes the joypad" {
@@ -72,4 +87,41 @@ test "rewind stays within its configured bound" {
     }
     assert gb.rewind.len(rewind) == 4
     assert gb.rewind.capacity(rewind) == 4
+}
+
+test "input script numeric overflow fails as a malformed line" {
+    let message = try {
+        let _ = gb.input.parse("99999999999999999999 0\n")?
+        ""
+    } catch {
+        err => gb.input.error_text(err)
+    }
+    assert message.contains("malformed")
+    let hex_message = try {
+        let _ = gb.input.parse("0x10000000000000000 0\n")?
+        ""
+    } catch {
+        err => gb.input.error_text(err)
+    }
+    assert hex_message.contains("malformed")
+}
+
+test "input script handles comments, trailing content, and out-of-order frames" {
+    let events = gb.input.parse("# comment\n0 0 # inline comment\n10 16\n5 0\r\n")?
+    assert gb.input.buttons_at(events, 7) == 0
+    assert gb.input.buttons_at(events, 10) == 16
+    let rejected = try {
+        let _ = gb.input.parse("0 16\rgarbage\n")?
+        false
+    } catch {
+        gb.input.Error.BadLine { .. } => true,
+        gb.input.Error.Io => false
+    }
+    assert rejected
+}
+
+test "battery path replaces the ROM extension with sav" {
+    assert gb.save.battery_path("dir/game.gb") == "dir/game.sav"
+    assert gb.save.battery_path("dir/game.gbc") == "dir/game.sav"
+    assert gb.save.battery_path("dir.v1/game") == "dir.v1/game.sav"
 }

@@ -41,9 +41,16 @@ def read_png_rgb(path: str) -> bytes:
     palette = b""
     idat = bytearray()
     while pos < len(data):
+        if pos + 12 > len(data):
+            raise ValueError(f"{path}: truncated PNG chunk header")
         length = struct.unpack(">I", data[pos : pos + 4])[0]
+        if pos + 12 + length > len(data):
+            raise ValueError(f"{path}: truncated PNG chunk")
         ctype = data[pos + 4 : pos + 8]
         chunk = data[pos + 8 : pos + 8 + length]
+        stored_crc = struct.unpack(">I", data[pos + 8 + length : pos + 12 + length])[0]
+        if zlib.crc32(ctype + chunk) & 0xFFFFFFFF != stored_crc:
+            raise ValueError(f"{path}: PNG chunk CRC mismatch")
         pos += 12 + length
         if ctype == b"IHDR":
             width, height, bit_depth, color_type, comp, filt, inter = struct.unpack(

@@ -34,10 +34,10 @@ static int g_event_down = 0;
 static char g_event_path[4096];
 static char g_drop_hold[4096];
 static char g_dialog_path[4096];
-static int g_dialog_ready = 0;
-static int g_dialog_ok = 0;
+static SDL_AtomicInt g_dialog_ready;
 static int g_inited = 0;
 static Uint8 g_keys[SDL_SCANCODE_COUNT];
+static Uint64 g_next_frame_ns = 0;
 static const int AUDIO_BOUND = 48000; /* 250 ms of 48 kHz stereo s16 */
 
 static void apply_scale(void) {
@@ -62,9 +62,19 @@ int gb_sdl_init(void) {
     if (g_inited) {
         return 0;
     }
+    SDL_SetAppMetadata("gb.blood", "0.0.0", "com.github.amscotti.gb.blood");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         return -1;
     }
+    memset(g_keys, 0, sizeof(g_keys));
+    g_event_kind = GB_EV_NONE;
+    g_event_key = 0;
+    g_event_down = 0;
+    g_event_path[0] = 0;
+    g_dialog_path[0] = 0;
+    SDL_SetAtomicInt(&g_dialog_ready, 0);
+    g_scale_mode = GB_SCALE_INTEGER;
+    g_next_frame_ns = 0;
     g_inited = 1;
     return 0;
 }
@@ -78,10 +88,13 @@ void gb_sdl_quit(void) {
         SDL_CloseGamepad(g_gamepad);
         g_gamepad = NULL;
     }
+    if (g_virtual_joy) {
+        SDL_CloseJoystick(g_virtual_joy);
+        g_virtual_joy = NULL;
+    }
     if (g_virtual_id) {
         SDL_DetachVirtualJoystick(g_virtual_id);
         g_virtual_id = 0;
-        g_virtual_joy = NULL;
     }
     if (g_texture) {
         SDL_DestroyTexture(g_texture);
@@ -95,6 +108,15 @@ void gb_sdl_quit(void) {
         SDL_DestroyWindow(g_window);
         g_window = NULL;
     }
+    memset(g_keys, 0, sizeof(g_keys));
+    g_event_kind = GB_EV_NONE;
+    g_event_key = 0;
+    g_event_down = 0;
+    g_event_path[0] = 0;
+    g_dialog_path[0] = 0;
+    SDL_SetAtomicInt(&g_dialog_ready, 0);
+    g_scale_mode = GB_SCALE_INTEGER;
+    g_next_frame_ns = 0;
     if (g_inited) {
         SDL_Quit();
         g_inited = 0;
@@ -194,7 +216,7 @@ int gb_sdl_scale_mode(void) {
     return g_scale_mode;
 }
 
-int gb_sdl_present_rgb(const uint8_t *rgb, size_t n) {
+static int draw_frame(const uint8_t *rgb, size_t n) {
     if (!g_renderer || !g_texture || !rgb || n < 160u * 144u * 3u) {
         return -1;
     }
@@ -204,7 +226,16 @@ int gb_sdl_present_rgb(const uint8_t *rgb, size_t n) {
     }
     SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
     SDL_RenderClear(g_renderer);
-    SDL_RenderTexture(g_renderer, g_texture, NULL, NULL);
+    if (!SDL_RenderTexture(g_renderer, g_texture, NULL, NULL)) {
+        return -1;
+    }
+    return 0;
+}
+
+int gb_sdl_present_rgb(const uint8_t *rgb, size_t n) {
+    if (draw_frame(rgb, n) != 0) {
+        return -1;
+    }
     SDL_RenderPresent(g_renderer);
     return 0;
 }
@@ -298,6 +329,40 @@ int gb_sdl_read_present(uint8_t *out, size_t n, int *out_w, int *out_h) {
     return 0;
 }
 
+int gb_sdl_present_read(const uint8_t *rgb, size_t n, uint8_t *out, size_t out_n) {
+    SDL_Surface *surf;
+    SDL_Surface *converted;
+    int w = 0;
+    int h = 0;
+    if (!g_renderer || !out) {
+        return -1;
+    }
+    if (draw_frame(rgb, n) != 0) {
+        return -1;
+    }
+    SDL_GetCurrentRenderOutputSize(g_renderer, &w, &h);
+    if (w <= 0 || h <= 0 || out_n < (size_t)w * (size_t)h * 3u) {
+        return -1;
+    }
+    surf = SDL_RenderReadPixels(g_renderer, NULL);
+    if (!surf) {
+        return -1;
+    }
+    converted = SDL_ConvertSurface(surf, SDL_PIXELFORMAT_RGB24);
+    SDL_DestroySurface(surf);
+    if (!converted) {
+        return -1;
+    }
+    for (int y = 0; y < h; y++) {
+        memcpy(out + (size_t)y * (size_t)w * 3u,
+               (uint8_t *)converted->pixels + y * converted->pitch,
+               (size_t)w * 3u);
+    }
+    SDL_DestroySurface(converted);
+    SDL_RenderPresent(g_renderer);
+    return 0;
+}
+
 static void open_first_gamepad(void) {
     int count = 0;
     SDL_JoystickID *ids;
@@ -332,10 +397,17 @@ int gb_sdl_poll(void) {
             g_event_kind = GB_EV_DROP;
             return g_event_kind;
         }
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            memset(g_keys, 0, sizeof(g_keys));
+            continue;
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
             int code = (int)ev.key.scancode;
             if (code >= 0 && code < SDL_SCANCODE_COUNT) {
                 g_keys[code] = ev.type == SDL_EVENT_KEY_DOWN ? 1 : 0;
+            }
+            if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.repeat) {
+                continue;
             }
             g_event_kind = GB_EV_KEY;
             g_event_key = code;
@@ -351,9 +423,9 @@ int gb_sdl_poll(void) {
             open_first_gamepad();
         }
     }
-    if (g_dialog_ready) {
-        g_dialog_ready = 0;
-        if (g_dialog_ok) {
+    if (SDL_GetAtomicInt(&g_dialog_ready) != 0) {
+        SDL_SetAtomicInt(&g_dialog_ready, 0);
+        if (g_dialog_path[0]) {
             copy_path(g_event_path, sizeof(g_event_path), g_dialog_path);
             g_event_kind = GB_EV_DIALOG;
             return g_event_kind;
@@ -381,7 +453,7 @@ int gb_sdl_copy_event_path(uint8_t *buf, size_t n) {
         return 0;
     }
     if (len >= n) {
-        len = n - 1;
+        return -1;
     }
     memcpy(buf, g_event_path, len);
     buf[len] = 0;
@@ -449,9 +521,13 @@ int gb_sdl_audio_queue(const uint8_t *data, size_t n) {
     if (queued >= AUDIO_BOUND) {
         return 0;
     }
-    room = (size_t)(AUDIO_BOUND - queued);
+    room = (size_t)(AUDIO_BOUND - queued) & ~(size_t)3;
+    n &= ~(size_t)3;
     if (n > room) {
         n = room;
+    }
+    if (n == 0) {
+        return 0;
     }
     if (!SDL_PutAudioStreamData(g_audio, data, (int)n)) {
         return -1;
@@ -485,13 +561,12 @@ int gb_sdl_audio_pause(int pause) {
 static void SDLCALL dialog_cb(void *userdata, const char *const *filelist, int filter) {
     (void)userdata;
     (void)filter;
-    g_dialog_ok = 0;
+    SDL_SetAtomicInt(&g_dialog_ready, 0);
     g_dialog_path[0] = 0;
     if (filelist && filelist[0]) {
         copy_path(g_dialog_path, sizeof(g_dialog_path), filelist[0]);
-        g_dialog_ok = 1;
     }
-    g_dialog_ready = 1;
+    SDL_SetAtomicInt(&g_dialog_ready, 1);
 }
 
 void gb_sdl_show_open_dialog(void) {
@@ -499,7 +574,7 @@ void gb_sdl_show_open_dialog(void) {
         {"Game Boy ROMs", "gb;gbc;zip"},
         {"All files", "*"}
     };
-    g_dialog_ready = 0;
+    SDL_SetAtomicInt(&g_dialog_ready, 0);
     SDL_ShowOpenFileDialog(dialog_cb, NULL, g_window, filters, 2, NULL, false);
 }
 
@@ -515,10 +590,6 @@ void gb_sdl_complete_dialog(const uint8_t *path, size_t n) {
     list[0] = tmp;
     list[1] = NULL;
     dialog_cb(NULL, list, 0);
-}
-
-int gb_sdl_dialog_pending(void) {
-    return g_dialog_ready ? 0 : 1;
 }
 
 void gb_sdl_inject_drop(const uint8_t *path, size_t n) {
@@ -537,6 +608,9 @@ void gb_sdl_inject_drop(const uint8_t *path, size_t n) {
 
 void gb_sdl_inject_key(int scancode, int down) {
     SDL_Event ev;
+    if (scancode < 0 || scancode >= SDL_SCANCODE_COUNT) {
+        return;
+    }
     SDL_zero(ev);
     ev.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
     ev.key.scancode = (SDL_Scancode)scancode;
@@ -565,6 +639,8 @@ int gb_sdl_attach_virtual_gamepad(void) {
     }
     g_virtual_joy = SDL_OpenJoystick(g_virtual_id);
     if (!g_virtual_joy) {
+        SDL_DetachVirtualJoystick(g_virtual_id);
+        g_virtual_id = 0;
         return -1;
     }
     open_first_gamepad();
@@ -572,7 +648,7 @@ int gb_sdl_attach_virtual_gamepad(void) {
 }
 
 int gb_sdl_virtual_button(int button, int down) {
-    if (!g_virtual_joy) {
+    if (!g_virtual_joy || button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT) {
         return -1;
     }
     if (!SDL_SetJoystickVirtualButton(g_virtual_joy, button, down != 0)) {
@@ -583,12 +659,33 @@ int gb_sdl_virtual_button(int button, int down) {
     return 0;
 }
 
-void gb_sdl_delay(int ms) {
-    if (ms > 0) {
-        SDL_Delay((Uint32)ms);
+/* Pace real-time play to the Game Boy frame rate (4194304 Hz / 70224 T-cycles). */
+int gb_sdl_error_msg(uint8_t *buf, size_t n) {
+    const char *msg = SDL_GetError();
+    size_t len;
+    if (!buf || n == 0) {
+        return 0;
     }
+    if (!msg) {
+        msg = "";
+    }
+    len = strlen(msg);
+    if (len >= n) {
+        len = n - 1;
+    }
+    memcpy(buf, msg, len);
+    buf[len] = 0;
+    return (int)len;
 }
 
-const char *gb_sdl_error(void) {
-    return SDL_GetError();
+void gb_sdl_pace(void) {
+    const Uint64 frame_ns = 16742764ull;
+    Uint64 now = SDL_GetTicksNS();
+    if (g_next_frame_ns == 0 || now > g_next_frame_ns + frame_ns * 4) {
+        g_next_frame_ns = now;
+    }
+    g_next_frame_ns += frame_ns;
+    if (g_next_frame_ns > now) {
+        SDL_DelayNS(g_next_frame_ns - now);
+    }
 }

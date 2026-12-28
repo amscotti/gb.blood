@@ -115,9 +115,55 @@ test "DMG wave RAM reads return FF while the channel is on" {
     gb.machine.write(mut m, 0xff1c, 0x20)
     gb.machine.write(mut m, 0xff1d, 0xff)
     gb.machine.write(mut m, 0xff1e, 0x87)
-    ticks(mut m, 64)
-    let v = gb.machine.read(mut m, 0xff30)
-    assert v == 0xff || v == 0x12
+    ticks(mut m, 1)
+    assert gb.machine.read(mut m, 0xff30) == 0xff
+    ticks(mut m, 7)
+    assert gb.machine.read(mut m, 0xff30) == 0x12
+    ticks(mut m, 1)
+    assert gb.machine.read(mut m, 0xff30) == 0xff
+}
+
+priv fn pcm_span(audio: Vec<u8>) -> i32 {
+    let lo: i16 = 32767
+    let hi: i16 = -32768
+    let i: u64 = 0
+    while i + 3 < audio.len() {
+        let left = (audio[i].to_u16() | (audio[i + 1].to_u16() << 8)).to_i16()
+        if left < lo {
+            lo = left
+        }
+        if left > hi {
+            hi = left
+        }
+        i += 4
+    }
+    if hi < lo {
+        0
+    } else {
+        hi.to_i32() - lo.to_i32()
+    }
+}
+
+test "envelope increases pulse volume" {
+    let m = boot_apu()?
+    power_cycle(mut m)
+    gb.machine.write(mut m, 0xff24, 0x77)
+    gb.machine.write(mut m, 0xff25, 0xff)
+    gb.machine.write(mut m, 0xff12, 0x09)
+    gb.machine.write(mut m, 0xff11, 0x80)
+    gb.machine.write(mut m, 0xff13, 0xff)
+    gb.machine.write(mut m, 0xff14, 0x87)
+    ticks(mut m, 250)
+    gb.machine.set_audio_capture(mut m, true)
+    ticks(mut m, 400)
+    let early = gb.machine.audio_bytes(m)
+    ticks(mut m, 8192 * 32)
+    gb.machine.set_audio_capture(mut m, true)
+    ticks(mut m, 400)
+    let later = gb.machine.audio_bytes(m)
+    assert early.len() > 0
+    assert later.len() > 0
+    assert pcm_span(later) > pcm_span(early)
 }
 
 test "noise LFSR produces a non-silent channel" {
@@ -199,4 +245,44 @@ test "CGB PCM registers report channel outputs" {
         }
     }
     assert seen
+}
+
+test "wave channel retrigger retains the held sample buffer" {
+    let m = boot_cgb_apu()?
+    power_cycle(mut m)
+    gb.machine.write(mut m, 0xff30, 0x12)
+    gb.machine.write(mut m, 0xff31, 0x34)
+    gb.machine.write(mut m, 0xff1a, 0x80)
+    gb.machine.write(mut m, 0xff1c, 0x20)
+    gb.machine.write(mut m, 0xff1d, 0x00)
+    gb.machine.write(mut m, 0xff1e, 0x80)
+    ticks(mut m, 4200)
+    assert (gb.machine.read(mut m, 0xff77) & 0x0f) == 2
+    gb.machine.write(mut m, 0xff1a, 0x00)
+    assert (gb.machine.read(mut m, 0xff77) & 0x0f) == 0
+    gb.machine.write(mut m, 0xff1a, 0x80)
+    gb.machine.write(mut m, 0xff1e, 0x80)
+    assert (gb.machine.read(mut m, 0xff77) & 0x0f) == 1
+}
+
+test "CGB noise LFSR output toggles between zero and volume" {
+    let m = boot_cgb_apu()?
+    power_cycle(mut m)
+    gb.machine.write(mut m, 0xff21, 0xf0)
+    gb.machine.write(mut m, 0xff22, 0x00)
+    gb.machine.write(mut m, 0xff23, 0x80)
+    let saw_zero = false
+    let saw_full = false
+    for _ in 0..2000 {
+        gb.machine.tick(mut m)
+        let sample = (gb.machine.read(mut m, 0xff77) >> 4) & 0x0f
+        if sample == 0 {
+            saw_zero = true
+        }
+        if sample == 15 {
+            saw_full = true
+        }
+    }
+    assert saw_zero
+    assert saw_full
 }

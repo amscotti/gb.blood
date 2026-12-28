@@ -1,0 +1,180 @@
+namespace gb
+
+// Finite model of the MBC1 register and bank-mapping behavior used by the cartridge
+// core. The concrete SUT drives the real Cartridge through register writes and reads
+// sentinel bytes back from the mapped ROM/RAM windows; verify.conform replays every
+// reachable edge from a clean reset and checks the observation against the model.
+
+@derive(Eq, Hash, Copy)
+priv struct Mbc1State {
+    ram_enabled: bool,
+    bank_low: u8,
+    ram_bank: u8,
+    mode: bool,
+    rom0_bank: u8,
+    romn_bank: u8,
+    ram_view: u8
+}
+
+@derive(Eq, Hash, Copy)
+priv enum Mbc1Act {
+    Enable(u8),
+    BankLow(u8),
+    RamBank(u8),
+    Mode(u8)
+}
+
+@derive(Copy)
+priv struct Mbc1Model {}
+
+priv fn mbc1_model_rom() -> Vec<u8> {
+    let rom = Vec.filled(2 * 1024 * 1024, 0u8)
+    let title = "MBC1MODEL"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x143, 0x00)
+    rom.items.set(0x147, 0x03)
+    rom.items.set(0x148, 0x06)
+    rom.items.set(0x149, 0x03)
+    for bank in 0u64..128 {
+        rom.items.set(bank * 0x4000, bank.to_u8())
+    }
+    rom
+}
+
+priv fn mbc1_derive(s: Mbc1State) -> Mbc1State {
+    let n = s
+    let high = (s.ram_bank & 0x03) << 5
+    n.rom0_bank = if s.mode { high } else { 0 }
+    n.romn_bank = if s.bank_low == 0 { high | 1 } else { high | s.bank_low }
+    n.ram_view = if !s.ram_enabled { 0xff } else if s.mode { s.ram_bank & 0x03 } else { 0 }
+    n
+}
+
+impl verify.Model<Mbc1State, Mbc1Act> for Mbc1Model {
+    fn init(_m: Self, mut out: Vec<Mbc1State>) {
+        out.push(mbc1_derive(Mbc1State {
+            ram_enabled: false,
+            bank_low: 1,
+            ram_bank: 0,
+            mode: false,
+            rom0_bank: 0,
+            romn_bank: 1,
+            ram_view: 0xff
+        }))
+    }
+
+    fn actions(_m: Self, s: Mbc1State, mut out: Vec<Mbc1Act>) {
+        // Representative raw register bytes: canonical values plus masking probes
+        // (0x1a enables nothing, 0xff disables, 32 wraps bank-low to 0, 255 to 31).
+        for raw in [0x00u8, 0x0au8, 0x1au8, 0xffu8] {
+            out.push(.Enable(raw))
+        }
+        for raw in [0x00u8, 0x01u8, 0x02u8, 0x03u8, 0xffu8] {
+            out.push(.Mode(raw))
+        }
+        for bank in 0u8..32 {
+            out.push(.BankLow(bank))
+        }
+        out.push(.BankLow(32))
+        out.push(.BankLow(255))
+        for bank in 0u8..4 {
+            out.push(.RamBank(bank))
+        }
+        out.push(.RamBank(4))
+        out.push(.RamBank(255))
+    }
+
+    fn step(_m: Self, s: Mbc1State, a: Mbc1Act) -> Option<Mbc1State> {
+        let n = s
+        match a {
+            .Enable(raw) => n.ram_enabled = (raw & 0x0f) == 0x0a,
+            .BankLow(raw) => n.bank_low = raw & 0x1f,
+            .RamBank(raw) => n.ram_bank = raw & 0x03,
+            .Mode(raw) => n.mode = (raw & 0x01) != 0
+        }
+        .Some(mbc1_derive(n))
+    }
+
+    fn check(_m: Self, s: Mbc1State, mut broken: Vec<verify.FailureId>) {
+        if s.rom0_bank >= 128 || s.romn_bank >= 128 || (s.ram_view != 0xff && s.ram_view >= 4) {
+            broken.push(verify.FailureId.invariant("mbc1", .Custom("out-of-range bank mapping")))
+        }
+        if s.ram_enabled == (s.ram_view == 0xff) {
+            broken.push(verify.FailureId.invariant("mbc1", .Custom("RAM enable and view disagree")))
+        }
+    }
+}
+
+impl verify.Named<Mbc1Act> for Mbc1Model {
+    fn action_name(_m: Self, a: Mbc1Act) -> str {
+        match a {
+            .Enable(raw) => "enable ${raw}",
+            .BankLow(raw) => "bank-low ${raw}",
+            .RamBank(raw) => "ram-bank ${raw}",
+            .Mode(raw) => "mode ${raw}"
+        }
+    }
+}
+
+priv struct Mbc1Sut {
+    cart: gb.cartridge.Cartridge
+}
+
+priv fn mbc1_sut() -> Mbc1Sut fails { gb.cartridge.Error } {
+    let cart = gb.cartridge.load(mbc1_model_rom())?
+    // Seed each RAM bank's first byte with its bank number so public reads expose
+    // the active RAM window, then return the cartridge to its power-on registers.
+    cart.write(0x0000, 0x0a)
+    cart.write(0x6000, 0x01)
+    for bank in 0u8..4 {
+        cart.write(0x4000, bank)
+        cart.write(0xa000, bank)
+    }
+    cart.write(0x0000, 0x00)
+    cart.write(0x4000, 0x00)
+    cart.write(0x6000, 0x00)
+    cart.write(0x2000, 0x01)
+    Mbc1Sut { cart }
+}
+
+impl verify.Sut<Mbc1State, Mbc1Act> for Mbc1Sut {
+    fn reset(mut sut: Self) {
+        sut.cart.write(0x0000, 0x00)
+        sut.cart.write(0x2000, 0x01)
+        sut.cart.write(0x4000, 0x00)
+        sut.cart.write(0x6000, 0x00)
+    }
+
+    fn apply(mut sut: Self, a: Mbc1Act) fails { verify.Refused } {
+        match a {
+            .Enable(raw) => sut.cart.write(0x0000, raw),
+            .BankLow(raw) => sut.cart.write(0x2000, raw),
+            .RamBank(raw) => sut.cart.write(0x4000, raw),
+            .Mode(raw) => sut.cart.write(0x6000, raw)
+        }
+    }
+
+    fn observe(sut: Self) -> Mbc1State {
+        Mbc1State {
+            ram_enabled: sut.cart.ram_enabled,
+            bank_low: sut.cart.rom_bank_low.to_u8() & 0x1f,
+            ram_bank: sut.cart.ram_bank & 0x03,
+            mode: (sut.cart.banking_mode & 0x01) != 0,
+            rom0_bank: sut.cart.read(0x0000),
+            romn_bank: sut.cart.read(0x4000),
+            ram_view: sut.cart.read(0xa000)
+        }
+    }
+}
+
+test "MBC1 model checking conforms over every reachable register and bank state" {
+    let sp = verify.spec<Mbc1Model, Mbc1State, Mbc1Act>(Mbc1Model {})
+    let space = sp.explore(.{ name: "mbc1", deadlock: false })
+    assert space.states_len() == 512
+    assert space.is_exhausted()
+    let sut = mbc1_sut()?
+    let proof = sp.try_conform(space, mut sut, .{ name: "mbc1" })
+    assert proof is .Proved { .. }
+}

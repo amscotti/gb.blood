@@ -1,6 +1,6 @@
 namespace gb.zip
 
-fn sample_rom() -> Vec<u8> {
+priv fn sample_rom() -> Vec<u8> {
     let rom = Vec.filled(32 * 1024, 0u8)
     let title = "ZIPROM"
     for i in 0..title.len() {
@@ -13,18 +13,6 @@ fn sample_rom() -> Vec<u8> {
     rom
 }
 
-fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
-    for i in 0..a.len() {
-        if a.byte(i) != b.byte(i) {
-            return false
-        }
-    }
-    true
-}
-
 test "zip with one ROM loads to the same bytes as the bare ROM" {
     let rom = sample_rom()
     let names = Vec.new<str>()
@@ -33,7 +21,7 @@ test "zip with one ROM loads to the same bytes as the bare ROM" {
     payloads.push(rom.clone())
     let archive = stored_archive(names, payloads)
     let extracted = extract_rom(archive)?
-    assert same_bytes(extracted, rom)
+    assert extracted == rom
     let cart = gb.cartridge.load_image(archive)?
     assert cart.header.title == "ZIPROM"
     assert cart.read(0x014f) == 0x5a
@@ -43,7 +31,7 @@ test "deflated zip with one gbc ROM loads to the same bytes" {
     let rom = sample_rom()
     let archive = deflated_archive("game.gbc", rom)
     let extracted = extract_rom(archive)?
-    assert same_bytes(extracted, rom)
+    assert extracted == rom
 }
 
 test "zip with no ROM fails with a clear error" {
@@ -59,6 +47,8 @@ test "zip with no ROM fails with a clear error" {
         Error.NoRom => true,
         Error.Truncated => false,
         Error.Malformed => false,
+        Error.UnsupportedZip64 => false,
+        Error.TooLarge { .. } => false,
         Error.UnsupportedMethod { .. } => false,
         Error.Encrypted => false,
         Error.MultipleRoms { .. } => false,
@@ -70,7 +60,7 @@ test "zip with no ROM fails with a clear error" {
         gb.cartridge.load_image(archive)?
         false
     } catch {
-        gb.cartridge.Error.Zip(zip_err) => zip_err == Error.NoRom,
+        gb.cartridge.Error.Zip(zip_err) => zip_err == .NoRom,
         gb.cartridge.Error.TooShort { .. } => false,
         gb.cartridge.Error.BadTitle => false,
         gb.cartridge.Error.UnsupportedCartridge { .. } => false,
@@ -98,6 +88,8 @@ test "zip with more than one ROM fails with a clear error" {
         Error.MultipleRoms { count } => count == 2,
         Error.Truncated => false,
         Error.Malformed => false,
+        Error.UnsupportedZip64 => false,
+        Error.TooLarge { .. } => false,
         Error.UnsupportedMethod { .. } => false,
         Error.Encrypted => false,
         Error.NoRom => false,
@@ -119,11 +111,119 @@ test "empty zip fails with a clear error" {
         Error.NoRom => true,
         Error.Truncated => false,
         Error.Malformed => false,
+        Error.UnsupportedZip64 => false,
+        Error.TooLarge { .. } => false,
         Error.UnsupportedMethod { .. } => false,
         Error.Encrypted => false,
         Error.MultipleRoms { .. } => false,
         Error.InflateFailed => false,
         Error.ChecksumMismatch => false
+    }
+    assert rejected
+}
+
+test "CP437 archive filenames do not block ROM extraction" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("cafX.txt")
+    names.push("game.gb")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(std.bytes.of_str("notes"))
+    payloads.push(rom.clone())
+    let archive = stored_archive(names, payloads)
+    let needle = "cafX.txt"
+    for i in 0..archive.len() - needle.len() + 1 {
+        let matches = true
+        for j in 0..needle.len() {
+            if archive.byte(i + j) != needle.byte(j) {
+                matches = false
+            }
+        }
+        if matches {
+            archive.items.set(i + 3, 0x82)
+        }
+    }
+    let extracted = extract_rom(archive)?
+    assert extracted == rom
+}
+
+test "zip64 markers fail with a clear error" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("game.gb")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(rom)
+    let archive = stored_archive(names, payloads)
+    for i in 0..archive.len() - 4 {
+        if archive.byte(i) == 0x50 && archive.byte(i + 1) == 0x4b && archive.byte(i + 2) == 0x05 && archive.byte(i + 3) == 0x06 {
+            archive.items.set(i + 10, 0xff)
+            archive.items.set(i + 11, 0xff)
+        }
+    }
+    let message = try {
+        extract_rom(archive)?
+        ""
+    } catch {
+        err => gb.cartridge.error_text(.Zip(err))
+    }
+    assert message.contains("ZIP64")
+}
+
+test "oversized zip entries fail before inflating" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("game.gb")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(rom)
+    let archive = stored_archive(names, payloads)
+    for i in 0..archive.len() - 4 {
+        if archive.byte(i) == 0x50 && archive.byte(i + 1) == 0x4b && archive.byte(i + 2) == 0x01 && archive.byte(i + 3) == 0x02 {
+            archive.items.set(i + 24, 0x01)
+            archive.items.set(i + 25, 0x00)
+            archive.items.set(i + 26, 0x80)
+            archive.items.set(i + 27, 0x00)
+        }
+    }
+    let rejected = try {
+        extract_rom(archive)?
+        false
+    } catch {
+        Error.TooLarge { size } => size == 8 * 1024 * 1024 + 1,
+        Error.Truncated => false,
+        Error.Malformed => false,
+        Error.UnsupportedZip64 => false,
+        Error.UnsupportedMethod { .. } => false,
+        Error.Encrypted => false,
+        Error.NoRom => false,
+        Error.MultipleRoms { .. } => false,
+        Error.InflateFailed => false,
+        Error.ChecksumMismatch => false
+    }
+    assert rejected
+}
+
+test "corrupt stored entry fails CRC verification" {
+    let rom = sample_rom()
+    let names = Vec.new<str>()
+    names.push("game.gb")
+    let payloads = Vec.new<Vec<u8>>()
+    payloads.push(rom)
+    let archive = stored_archive(names, payloads)
+    archive.items.set(38, archive.byte(38) ^ 0xff)
+    let rejected = try {
+        extract_rom(archive)?
+        false
+    } catch {
+        Error.ChecksumMismatch => true,
+        Error.Truncated => false,
+        Error.Malformed => false,
+        Error.UnsupportedZip64 => false,
+        Error.TooLarge { .. } => false,
+        Error.UnsupportedMethod { .. } => false,
+        Error.Encrypted => false,
+        Error.NoRom => false,
+        Error.MultipleRoms { .. } => false,
+        Error.InflateFailed => false
     }
     assert rejected
 }

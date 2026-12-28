@@ -20,6 +20,7 @@ extern service Sys {
     fn present_w() -> i32 = "gb_sdl_present_w"
     fn present_h() -> i32 = "gb_sdl_present_h"
     fn read_present(mut rgb: [u8]) -> i32 = "gb_sdl_read_present_bytes"
+    fn present_read(rgb: [u8], mut out: [u8]) -> i32 = "gb_sdl_present_read"
     fn poll() -> i32 = "gb_sdl_poll"
     fn event_key() -> i32 = "gb_sdl_event_key"
     fn event_down() -> i32 = "gb_sdl_event_down"
@@ -38,9 +39,6 @@ extern service Sys {
     fn inject_key(scancode: i32, down: i32) = "gb_sdl_inject_key"
     fn attach_virtual_gamepad() -> i32 = "gb_sdl_attach_virtual_gamepad"
     fn virtual_button(button: i32, down: i32) -> i32 = "gb_sdl_virtual_button"
-    fn delay(ms: i32) = "gb_sdl_delay"
-}
-
-pub fn version_packed() -> i32 needs { Sys } {
-    Sys.version()
+    fn pace() = "gb_sdl_pace"
+    fn error_message(mut buf: [u8]) -> i32 = "gb_sdl_error_msg"
 }

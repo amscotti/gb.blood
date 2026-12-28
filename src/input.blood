@@ -51,6 +51,9 @@ priv fn parse_u64_at(text: str, mut i: u64) -> (u64, u64) fails { Error } {
             } else {
                 break
             }
+            if v > (std.u64.MAX - d) / 16 {
+                fail .BadLine { line: 0 }
+            }
             v = v * 16 + d
             i += 1
         }
@@ -66,7 +69,11 @@ priv fn parse_u64_at(text: str, mut i: u64) -> (u64, u64) fails { Error } {
         if c < 48 || c > 57 {
             break
         }
-        v = v * 10 + (c - 48).to_u64()
+        let d = (c - 48).to_u64()
+        if v > (std.u64.MAX - d) / 10 {
+            fail .BadLine { line: 0 }
+        }
+        v = v * 10 + d
         i += 1
     }
     if i == start {
@@ -100,8 +107,14 @@ pub fn parse(text: str) -> Vec<Event> fails { Error } {
                     fail .BadLine { line: line_no }
                 }
                 let rest_at = buttons_parsed.1
-                let rest = skip_ws(line, mut rest_at)
-                if rest < line.len() && line.byte(rest) != 13 {
+                let mut_rest = skip_ws(line, mut rest_at)
+                let rest = if mut_rest < line.len() && line.byte(mut_rest) == 13 {
+                    let after_cr = mut_rest + 1
+                    skip_ws(line, mut after_cr)
+                } else {
+                    mut_rest
+                }
+                if rest < line.len() && line.byte(rest) != 35 {
                     fail .BadLine { line: line_no }
                 }
                 events.push(Event { frame, buttons: buttons_parsed.0.to_u8() })
@@ -115,6 +128,12 @@ pub fn parse(text: str) -> Vec<Event> fails { Error } {
 }
 
 pub fn load_file(path: str) -> Vec<Event> needs { std.sys.Fs } fails { Error } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+    if st.len > 16_777_216 {
+        fail .Io
+    }
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => fail .Io,
         std.Malformed => fail .Io
@@ -122,12 +141,18 @@ pub fn load_file(path: str) -> Vec<Event> needs { std.sys.Fs } fails { Error } {
     parse(text)?
 }
 
-/// Buttons that apply at `frame`: the last event whose frame is `<= frame`.
+/// Buttons that apply at `frame`: the event with the greatest frame `<= frame`
+/// (the last such event in file order wins ties).
 pub fn buttons_at(events: Vec<Event>, frame: u64) -> u8 {
     let buttons: u8 = 0
+    let best: u64 = 0
+    let found = false
     for i in 0..events.len() {
-        if events[i].frame <= frame {
-            buttons = events[i].buttons
+        let ev = events[i]
+        if ev.frame <= frame && (!found || ev.frame >= best) {
+            found = true
+            best = ev.frame
+            buttons = ev.buttons
         }
     }
     buttons

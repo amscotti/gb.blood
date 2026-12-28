@@ -1,0 +1,69 @@
+namespace gb
+
+priv fn fuzz_rom(cgb: bool) -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = if cgb { "FUZZCGB" } else { "FUZZDMG" }
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    if cgb {
+        rom.items.set(0x143, 0xc0)
+    }
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+priv fn xorshift(s: u64) -> u64 {
+    let v = s
+    v ^= v << 13
+    v ^= v >> 7
+    v ^= v << 17
+    v
+}
+
+test "random CGB register traffic stays trap-free and round-trips state" (seed: u64) {
+    let state: u64 = seed + 0x9e3779b97f4a7c15
+    let cart = gb.cartridge.load(fuzz_rom(true))?
+    let m = gb.machine.boot_model(cart, true)?
+    for round in 0..80 {
+        let r = xorshift(state)
+        state = r
+        let reg: u16 = 0xff00 + (r & 0x7f).to_u16()
+        let value = ((r >> 16) & 0xff).to_u8()
+        gb.machine.write(mut m, reg, value)
+        let r2 = xorshift(state)
+        state = r2
+        let addr = (r2 & 0xffff).to_u16()
+        let value2 = ((r2 >> 24) & 0xff).to_u8()
+        gb.machine.write(mut m, addr, value2)
+        gb.machine.tick(mut m)
+        gb.machine.tick(mut m)
+        let _ = gb.machine.read(mut m, addr)
+        if round % 20 == 19 {
+            let saved = gb.save.encode_state(m)
+            let fresh = gb.machine.boot_model(gb.cartridge.load(fuzz_rom(true))?, true)?
+            gb.save.decode_state(mut fresh, saved)?
+            assert gb.save.encode_state(fresh) == saved
+        }
+    }
+}
+
+test "random DMG register traffic stays trap-free" (seed: u64) {
+    let state: u64 = seed + 0x123456789abcdef
+    let cart = gb.cartridge.load(fuzz_rom(false))?
+    let m = gb.machine.boot(cart)?
+    for round in 0..100 {
+        let r = xorshift(state)
+        state = r
+        let reg: u16 = 0xff00 + (r & 0x7f).to_u16()
+        gb.machine.write(mut m, reg, ((r >> 16) & 0xff).to_u8())
+        let r2 = xorshift(state)
+        state = r2
+        let addr = (r2 & 0xffff).to_u16()
+        gb.machine.write(mut m, addr, ((r2 >> 24) & 0xff).to_u8())
+        gb.machine.tick(mut m)
+        let _ = gb.machine.read(mut m, addr)
+    }
+}

@@ -1,7 +1,7 @@
 Package {
     name: "gb"
     version: "0.0.0"
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
     entry: "gb.main"
     caps: [.Fs, .Env, .Stdio]
     test_caps: [.Fs, .Env, .Stdio]
@@ -26,6 +26,7 @@ Package {
             "gb_sdl_present_w",
             "gb_sdl_present_h",
             "gb_sdl_read_present_bytes",
+            "gb_sdl_present_read",
             "gb_sdl_poll",
             "gb_sdl_event_key",
             "gb_sdl_event_down",
@@ -44,14 +45,17 @@ Package {
             "gb_sdl_inject_key",
             "gb_sdl_attach_virtual_gamepad",
             "gb_sdl_virtual_button",
-            "gb_sdl_delay"
+            "gb_sdl_pace",
+            "gb_sdl_error_msg"
         ]
         common: Link {
             c_sources: ["src/sdl_shim.c"]
             include_dirs: ["vendor/sdl3-3.4.22/include"]
             lib_dirs: ["vendor/sdl3-3.4.22/lib"]
             libs: ["SDL3"]
+            ld_flags: ["-Wl,-rpath,/opt/homebrew/lib/gb-blood-sdl3-3.4.22", "-Wl,-rpath,/usr/local/lib/gb-blood-sdl3-3.4.22", "-Wl,-rpath,/usr/local/lib"]
         }
     }
     deps: [Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

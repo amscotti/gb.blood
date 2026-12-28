@@ -9,6 +9,7 @@ priv fn blank_rom() -> Vec<u8> {
     rom.items.set(0x147, 0x00)
     rom.items.set(0x148, 0x00)
     rom.items.set(0x149, 0x00)
+    rom.items.set(0x14d, 0x25)
     rom
 }
 
@@ -40,6 +41,14 @@ test "post-boot DMG IO matches Mooneye boot_hwio-dmgABCmgb at reset" {
     assert gb.machine.read(mut m, 0xff40) == 0x91
     assert gb.machine.read(mut m, 0xff47) == 0xfc
     assert gb.machine.read(mut m, 0xffff) == 0x00
+}
+
+test "post-boot DMG F clears carry and half-carry when the header checksum is zero" {
+    let rom = blank_rom()
+    rom.items.set(0x14d, 0x00)
+    let cart = gb.cartridge.load(rom)?
+    let m = gb.machine.boot(cart)?
+    assert m.f == 0x80
 }
 
 test "post-boot DMG registers match Mooneye boot_regs-dmgABC" {
@@ -102,18 +111,37 @@ test "flag results for ADD ADC SUB SBC AND XOR OR CP INC DEC" {
     assert m.a == 0x40
     assert (m.f & 0x80) == 0
     assert (m.f & 0x20) != 0
-    m.a = 0xff
-    m.f = 0
     let m2 = boot_code([0x3e, 0xff, 0xc6, 0x01])?
     step_n(mut m2, 2)?
     assert m2.a == 0
     assert (m2.f & 0x80) != 0
     assert (m2.f & 0x10) != 0
+    let adc = boot_code([0x3e, 0x0f, 0x37, 0xce, 0x00])?
+    step_n(mut adc, 3)?
+    assert adc.a == 0x10
+    assert (adc.f & 0x80) == 0
+    assert (adc.f & 0x40) == 0
+    assert (adc.f & 0x20) != 0
+    assert (adc.f & 0x10) == 0
+    let adc_wrap = boot_code([0x3e, 0xff, 0x37, 0xce, 0x00])?
+    step_n(mut adc_wrap, 3)?
+    assert adc_wrap.a == 0
+    assert (adc_wrap.f & 0xf0) == 0xb0
     let m3 = boot_code([0x3e, 0x3c, 0xd6, 0x3c])?
     step_n(mut m3, 2)?
     assert m3.a == 0
     assert (m3.f & 0x80) != 0
     assert (m3.f & 0x40) != 0
+    assert (m3.f & 0x20) == 0
+    assert (m3.f & 0xf0) == 0xc0
+    let sbc = boot_code([0x3e, 0x10, 0x37, 0xde, 0x00])?
+    step_n(mut sbc, 3)?
+    assert sbc.a == 0x0f
+    assert (sbc.f & 0xf0) == 0x60
+    let sbc_borrow = boot_code([0x3e, 0x00, 0x37, 0xde, 0x00])?
+    step_n(mut sbc_borrow, 3)?
+    assert sbc_borrow.a == 0xff
+    assert (sbc_borrow.f & 0xf0) == 0x70
     let m4 = boot_code([0x3e, 0xf0, 0xe6, 0x0f])?
     step_n(mut m4, 2)?
     assert m4.a == 0
@@ -122,6 +150,18 @@ test "flag results for ADD ADC SUB SBC AND XOR OR CP INC DEC" {
     step_n(mut m5, 2)?
     assert m5.a == 0
     assert (m5.f & 0x80) != 0
+    let or_zero = boot_code([0x3e, 0x80, 0xf6, 0x01])?
+    step_n(mut or_zero, 2)?
+    assert or_zero.a == 0x81
+    assert (or_zero.f & 0xf0) == 0
+    let cp_eq = boot_code([0x3e, 0x10, 0xfe, 0x10])?
+    step_n(mut cp_eq, 2)?
+    assert cp_eq.a == 0x10
+    assert (cp_eq.f & 0xf0) == 0xc0
+    let cp_lt = boot_code([0x3e, 0x0f, 0xfe, 0x10])?
+    step_n(mut cp_lt, 2)?
+    assert cp_lt.a == 0x0f
+    assert (cp_lt.f & 0xf0) == 0x50
     let m6 = boot_code([0x06, 0x0f, 0x04])?
     step_n(mut m6, 2)?
     assert m6.b == 0x10
@@ -131,6 +171,23 @@ test "flag results for ADD ADC SUB SBC AND XOR OR CP INC DEC" {
     assert m7.c == 0x0f
     assert (m7.f & 0x40) != 0
     assert (m7.f & 0x20) != 0
+}
+
+test "every CB-prefixed opcode executes" {
+    let checked: u64 = 0
+    for op in 0..256 {
+        let m = boot_code([0xcb, op.to_u8(), 0x00])?
+        m.a = 0x55
+        m.b = 0x55
+        m.c = 0x55
+        m.d = 0x55
+        m.e = 0x55
+        m.h = 0xc0
+        m.l = 0x10
+        gb.cpu.step(mut m)?
+        checked += 1
+    }
+    assert checked == 256
 }
 
 test "CB-prefixed operations cover rotates shifts swap bit res set" {
@@ -224,4 +281,25 @@ test "CGB-only cartridges fail loudly" {
         gb.machine.Error.IllegalOpcode { .. } => false
     }
     assert rejected
+}
+
+test "STOP resets and freezes DIV until a selected joypad line goes low" {
+    let m = boot_code([0x10, 0x00, 0x3c, 0x00])?
+    m.a = 0
+    for _ in 0..400 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0xff04) != 0
+    gb.cpu.step(mut m)?
+    assert m.stopped
+    assert gb.machine.read(mut m, 0xff04) == 0
+    for _ in 0..20 {
+        gb.cpu.step(mut m)?
+    }
+    assert m.stopped
+    assert gb.machine.read(mut m, 0xff04) == 0
+    gb.machine.set_buttons(mut m, 0x01)
+    gb.cpu.step(mut m)?
+    assert !m.stopped
+    assert m.a == 1
 }

@@ -1,15 +1,15 @@
 #!/bin/sh
-# Install Blood 0.0.23 from the verified GitHub release archives.
+# Install Blood 0.0.25 from the verified GitHub release archives.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-VER=0.0.23
+VER=0.0.25
 BASE="https://github.com/anomalyco/blood/releases/download/v${VER}"
 DEST="${BLOOD_INSTALL_DIR:-$ROOT/.tools/blood-${VER}}"
 
-PIN_linux_x86_64=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
-PIN_linux_arm64=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
-PIN_macos_arm64=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+PIN_linux_x86_64=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+PIN_linux_arm64=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+PIN_macos_arm64=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
 
 platform=$(uname -sm)
 case "$platform" in

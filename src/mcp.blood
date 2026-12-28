@@ -2,31 +2,20 @@ namespace gb.mcp
 
 const REWIND_CAP: u64 = 120
 const AUDIO_CAPTURE_BOUND: u64 = 48000 * 4 * 8
+const MAX_INSTRUCTIONS: u64 = 10_000_000
+const MAX_STEP_FRAMES: u64 = 100_000
+const MAX_ROM_FILE_BYTES: u64 = 67_108_864
+const MAX_FRAME_COUNT: u64 = (std.u64.MAX - 2_000_000) / (70_224 * 8)
 
 @derive(Eq, Show)
-pub enum Error {
-    Catalog(mcp.Error),
-    Session(mcp.Error),
-    Stdio(mcp.stdio.Error)
-}
-
-@derive(Eq, Show)
-enum Fail {
+priv enum Fail {
     Message { text: str }
 }
 
-pub fn error_text(err: Error) -> str {
-    match err {
-        .Catalog(inner) => inner.message.clone(),
-        .Session(inner) => inner.message.clone(),
-        .Stdio(inner) => inner.message.clone()
-    }
-}
-
-struct Host {
+priv struct Host {
     loaded: bool,
     path: str,
-    model: str,
+    model: gb.machine.Model,
     machine: Option<gb.machine.Machine>,
     rewind: gb.rewind.Buffer
 }
@@ -42,53 +31,112 @@ priv fn tool(move name: str, move description: str, raw: str) -> mcp.Tool fails 
 priv fn catalog() -> mcp.Catalog fails { mcp.Error } {
     mcp.Catalog.new(
         tools: [
-            tool("load", "Load a ROM image and boot the selected model.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"}},\"required\":[\"path\"]}")?,
-            tool("reset", "Reset the loaded machine to the post-boot state.", "{\"type\":\"object\",\"properties\":{}}")?,
-            tool("step", "Step frames or instructions on the loaded machine.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"},\"instructions\":{\"type\":\"integer\"}}}")?,
-            tool("input", "Set the joypad button mask. Bit 0 Right, 1 Left, 2 Up, 3 Down, 4 A, 5 B, 6 Select, 7 Start.", "{\"type\":\"object\",\"properties\":{\"buttons\":{\"type\":\"integer\"}},\"required\":[\"buttons\"]}")?,
-            tool("memory_read", "Read bytes from the CPU address space.", "{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\"},\"length\":{\"type\":\"integer\"}},\"required\":[\"address\"]}")?,
-            tool("memory_write", "Write one byte to the CPU address space.", "{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\"},\"value\":{\"type\":\"integer\"}},\"required\":[\"address\",\"value\"]}")?,
-            tool("screenshot", "Capture the current 160x144 framebuffer as a PNG.", "{\"type\":\"object\",\"properties\":{}}")?,
-            tool("audio_capture", "Capture stereo PCM audio, optionally stepping frames first.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"}}}")?,
-            tool("save_state", "Write a versioned .bgb save state.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}")?,
-            tool("load_state", "Load a versioned .bgb save state.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}")?
+            tool("load", "Load a ROM image and boot the selected model.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"model\":{\"type\":\"string\",\"enum\":[\"dmg\",\"cgb\"]}},\"required\":[\"path\"],\"additionalProperties\":false}")?,
+            tool("reset", "Reset the loaded machine to the post-boot state.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")?,
+            tool("step", "Step frames or instructions on the loaded machine.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100000},\"instructions\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10000000}},\"additionalProperties\":false}")?,
+            tool("input", "Set the joypad button mask. Bit 0 Right, 1 Left, 2 Up, 3 Down, 4 A, 5 B, 6 Select, 7 Start.", "{\"type\":\"object\",\"properties\":{\"buttons\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}},\"required\":[\"buttons\"],\"additionalProperties\":false}")?,
+            tool("memory_read", "Read bytes from the CPU address space.", "{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535},\"length\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4096}},\"required\":[\"address\"],\"additionalProperties\":false}")?,
+            tool("memory_write", "Write one byte to the CPU address space.", "{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535},\"value\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255}},\"required\":[\"address\",\"value\"],\"additionalProperties\":false}")?,
+            tool("screenshot", "Capture the current 160x144 framebuffer as a PNG.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}")?,
+            tool("audio_capture", "Capture stereo PCM audio after stepping frames (1..470 frames, 8 second bound).", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":470}},\"required\":[\"frames\"],\"additionalProperties\":false}")?,
+            tool("save_state", "Write a versioned .bgb save state.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?,
+            tool("load_state", "Load a versioned .bgb save state.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}")?,
+            tool("rewind", "Rewind the loaded machine by frames or snapshot steps.", "{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1},\"steps\":{\"type\":\"integer\",\"minimum\":1}},\"additionalProperties\":false}")?
         ]
     )?
 }
 
-priv fn arg_str(raw: str, key: str) -> Option<str> {
-    let bytes = std.bytes.of_str(raw)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let found = cur.opt_str(key) catch {
-        std.json.Bad { .. } => return .None
-    }
-    found
+@derive(Copy, Eq, Show)
+priv enum ArgNum {
+    Missing,
+    Bad,
+    Value { n: u64 }
 }
 
-priv fn arg_u64(raw: str, key: str) -> Option<u64> {
+priv enum ArgText {
+    Missing,
+    Bad,
+    Value { text: str }
+}
+
+priv fn arg_num(raw: str, key: str) -> ArgNum {
+    if raw.is_empty() {
+        return .Missing
+    }
     let bytes = std.bytes.of_str(raw)
     let cur = std.json.Cursor.new(bytes.view_of())
     let field = cur.opt_field(key) catch {
-        std.json.Bad { .. } => return .None
+        std.json.Bad { .. } => return .Bad
     }
     if field is .Some(value) {
         let n = value.as_u64() catch {
-            std.json.Bad { .. } => return .None
+            std.json.Bad { .. } => return .Bad
         }
-        return .Some(n)
+        return .Value { n }
+    }
+    .Missing
+}
+
+priv fn arg_text(raw: str, key: str) -> ArgText {
+    if raw.is_empty() {
+        return .Missing
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let field = cur.opt_field(key) catch {
+        std.json.Bad { .. } => return .Bad
+    }
+    if field is .Some(value) {
+        let text = value.as_str() catch {
+            std.json.Bad { .. } => return .Bad
+        }
+        return .Value { text }
+    }
+    .Missing
+}
+
+priv fn validate_args(raw: str, allowed: [str]) -> Option<str> {
+    if raw.is_empty() {
+        return .None
+    }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let seen: Vec<str> = []
+    loop {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => return .Some("arguments must be a JSON object")
+        }
+        if next is .None {
+            break
+        }
+        if next is .Some(field) {
+            let key = field.key_str() catch {
+                std.json.Bad { .. } => return .Some("arguments must be a JSON object")
+            }
+            let known = false
+            for want in allowed {
+                if want == key {
+                    known = true
+                }
+            }
+            if !known {
+                return .Some("unknown argument: $key")
+            }
+            if seen.contains(key) {
+                return .Some("duplicate argument: $key")
+            }
+            seen.push(key.clone())
+        }
     }
     .None
 }
 
+priv fn check_args(raw: str, allowed: [str]) -> Option<str> {
+    validate_args(raw, allowed)
+}
+
 priv fn hex_bytes(data: Vec<u8>) -> str {
-    let digits = "0123456789abcdef"
-    let out = ""
-    for i in 0..data.len() {
-        let b = data[i]
-        out.push_byte(digits.byte((b >> 4).to_u64()) & 127)
-        out.push_byte(digits.byte((b & 0x0f).to_u64()) & 127)
-    }
-    out
+    std.enc.hex_str(data.view_of())
 }
 
 priv fn text_result(move text: str) -> mcp.Tool.Result {
@@ -109,11 +157,17 @@ priv fn fail_text(err: Fail) -> str {
     }
 }
 
-priv fn boot_path(path: str, model: str) -> gb.machine.Machine needs { std.sys.Fs } fails { Fail } {
-    let bytes = std.sys.Fs.read(path) catch {
+priv fn boot_path(path: str, model: gb.machine.Model) -> gb.machine.Machine needs { std.sys.Fs } fails { Fail } {
+    let st = std.sys.Fs.stat(path) catch {
         std.sys.IoError { .. } => fail fail_msg("failed to read ROM: $path")
     }
-    let cart = gb.cartridge.load_image(bytes) catch {
+    if st.len > MAX_ROM_FILE_BYTES {
+        fail fail_msg("ROM file is too large: $path")
+    }
+    let bytes_obj = std.sys.Fs.read_regular_bounded(path, MAX_ROM_FILE_BYTES) catch {
+        std.sys.IoError { .. } => fail fail_msg("failed to read ROM: $path")
+    }
+    let cart = gb.cartridge.load_image(bytes_obj.into_vec()) catch {
         err => fail fail_msg(gb.cartridge.error_text(err))
     }
     if gb.cartridge.has_battery(cart) {
@@ -121,21 +175,7 @@ priv fn boot_path(path: str, model: str) -> gb.machine.Machine needs { std.sys.F
             err => fail fail_msg(gb.save.error_text(err))
         }
     }
-    if model != "" && model != "dmg" && model != "cgb" {
-        fail fail_msg("unknown model: $model")
-    }
-    let use_cgb = if model == "cgb" {
-        true
-    } else if model == "dmg" {
-        false
-    } else {
-        cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
-    }
-    let machine = if use_cgb {
-        gb.machine.boot_model(cart, true)?
-    } else {
-        gb.machine.boot(cart)?
-    } catch {
+    let machine = gb.machine.boot_for_model(cart, model) catch {
         err => fail fail_msg(gb.machine.error_text(err))
     }
     machine
@@ -153,7 +193,7 @@ priv fn put_machine(mut host: Host, move machine: gb.machine.Machine) {
     host.machine = .Some(machine)
 }
 
-priv fn persist(mut host: Host) -> () needs { std.sys.Fs, std.sys.Stdio } {
+priv fn persist(mut host: Host) -> () needs { std.sys.Fs } fails { Fail } {
     if !host.loaded {
         return
     }
@@ -161,7 +201,10 @@ priv fn persist(mut host: Host) -> () needs { std.sys.Fs, std.sys.Stdio } {
     if taken is .Some(machine) {
         if gb.cartridge.has_battery(machine.cart) {
             gb.save.write_battery(gb.save.battery_path(host.path), machine.cart, false) catch {
-                err => std.sys.Stdio.eprintln(gb.save.error_text(err))
+                err => {
+                    host.machine = .Some(machine)
+                    fail fail_msg(gb.save.error_text(err))
+                }
             }
         }
         host.machine = .Some(machine)
@@ -176,9 +219,62 @@ priv fn push_rewind(mut host: Host) {
     }
 }
 
-priv fn step_frames(mut host: Host, frames: u64) -> () fails { Fail } {
+priv struct HostSnapshot {
+    payload: Vec<u8>,
+    capturing: bool,
+    audio: Vec<u8>,
+    live_on: bool,
+    live_audio: Vec<u8>,
+    rewind: gb.rewind.Buffer
+}
+
+priv fn snapshot_host(mut host: Host) -> HostSnapshot fails { Fail } {
     let machine = take_machine(mut host)?
-    let target = machine.frames + frames
+    let payload = gb.save.encode_rewind_state(machine)
+    let capturing = gb.machine.audio_capturing(machine)
+    let audio = gb.machine.audio_bytes(machine)
+    let live_on = gb.machine.audio_live_on(machine)
+    let live_audio = gb.machine.audio_live_bytes(machine)
+    let rewind = gb.rewind.clone_buffer(host.rewind)
+    put_machine(mut host, move machine)
+    HostSnapshot { payload, capturing, audio, live_on, live_audio, rewind }
+}
+
+priv fn restore_host_snapshot(mut host: Host, move snap: HostSnapshot) {
+    let taken = std.mem.replace<Option<gb.machine.Machine>>(mut host.machine, .None)
+    if taken is .Some(machine) {
+        let decoded = try {
+            gb.save.decode_state(mut machine, snap.payload)?
+            true
+        } catch {
+            gb.save.Error.Io => false,
+            gb.save.Error.Interrupted => false,
+            gb.save.Error.NotBattery => false,
+            gb.save.Error.Battery(_) => false,
+            gb.save.Error.BadMagic => false,
+            gb.save.Error.UnknownVersion { .. } => false,
+            gb.save.Error.ModelMismatch => false,
+            gb.save.Error.RomMismatch => false,
+            gb.save.Error.Truncated => false,
+            gb.save.Error.TooLarge { .. } => false,
+            gb.save.Error.ChecksumMismatch => false,
+            gb.save.Error.BadState => false
+        }
+        if decoded {
+            gb.machine.restore_audio_capture(mut machine, snap.capturing, move snap.audio)
+            gb.machine.restore_audio_live(mut machine, snap.live_on, move snap.live_audio)
+        }
+        host.machine = .Some(machine)
+        host.rewind = move snap.rewind
+    }
+}
+
+priv fn step_frames(mut host: Host, frames: u64) -> () fails { Fail } {
+    if frames > MAX_FRAME_COUNT {
+        fail fail_msg("frame count is too large")
+    }
+    let machine = take_machine(mut host)?
+    let target = machine.frames.saturating_add(frames)
     let start_cycles = machine.cycles
     let seen = machine.frames
     while machine.frames < target {
@@ -192,7 +288,8 @@ priv fn step_frames(mut host: Host, frames: u64) -> () fails { Fail } {
             gb.rewind.push(mut host.rewind, machine)
             seen = machine.frames
         }
-        if machine.frames != target && machine.cycles > start_cycles + frames * 70224 * 8 + 2000000 {
+        if machine.frames != target
+            && machine.cycles > start_cycles.saturating_add(frames.saturating_mul(70_224).saturating_mul(8)).saturating_add(2_000_000) {
             put_machine(mut host, move machine)
             fail fail_msg("emulation exceeded cycle budget")
         }
@@ -208,8 +305,13 @@ priv fn step_frames(mut host: Host, frames: u64) -> () fails { Fail } {
 }
 
 priv fn step_instructions(mut host: Host, count: u64) -> () fails { Fail } {
+    if count > MAX_INSTRUCTIONS {
+        fail fail_msg("instruction count is too large")
+    }
     let machine = take_machine(mut host)?
     let start_frames = machine.frames
+    let start_cycles = machine.cycles
+    let budget = count.saturating_mul(64).saturating_add(2_000_000)
     let i: u64 = 0
     while i < count {
         gb.cpu.step(mut machine) catch {
@@ -222,6 +324,14 @@ priv fn step_instructions(mut host: Host, count: u64) -> () fails { Fail } {
             gb.rewind.push(mut host.rewind, machine)
             start_frames = machine.frames
         }
+        if gb.machine.audio_capturing(machine) && gb.machine.audio_len(machine) > AUDIO_CAPTURE_BOUND {
+            put_machine(mut host, move machine)
+            fail fail_msg("audio capture exceeded its bound")
+        }
+        if machine.cycles.saturating_sub(start_cycles) > budget {
+            put_machine(mut host, move machine)
+            fail fail_msg("emulation exceeded cycle budget")
+        }
         i += 1
     }
     put_machine(mut host, move machine)
@@ -230,13 +340,37 @@ priv fn step_instructions(mut host: Host, count: u64) -> () fails { Fail } {
     }
 }
 
-priv fn handle_load(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Stdio } {
-    let path = arg_str(args, "path") ?? ""
+priv fn handle_load(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    if check_args(args, ["path", "model"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let path = match arg_text(args, "path") {
+        .Value { text } => text,
+        .Bad => return err_result("load path must be a string"),
+        .Missing => return err_result("load requires path")
+    }
     if path == "" {
         return err_result("load requires path")
     }
-    persist(mut host)
-    let model = arg_str(args, "model") ?? ""
+    let model = gb.machine.Model.Auto
+    let model_arg = arg_text(args, "model")
+    if model_arg is .Bad {
+        return err_result("load model must be a string")
+    }
+    if model_arg is .Value { text } {
+        if text == "" {
+            return err_result("unknown model: ")
+        }
+        let parsed = gb.machine.parse_model(text)
+        if parsed is .Some(m) {
+            model = m
+        } else {
+            return err_result("unknown model: $text")
+        }
+    }
+    persist(mut host) catch {
+        err => return err_result(fail_text(err))
+    }
     let machine = boot_path(path, model) catch {
         err => return err_result(fail_text(err))
     }
@@ -259,11 +393,16 @@ priv fn handle_load(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sy
     text_result(body)
 }
 
-priv fn handle_reset(mut host: Host) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Stdio } {
+priv fn handle_reset(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    if check_args(args, []) is .Some(msg) {
+        return err_result(move msg)
+    }
     if !host.loaded {
         return err_result("no ROM is loaded")
     }
-    persist(mut host)
+    persist(mut host) catch {
+        err => return err_result(fail_text(err))
+    }
     let machine = boot_path(host.path, host.model) catch {
         err => return err_result(fail_text(err))
     }
@@ -273,20 +412,55 @@ priv fn handle_reset(mut host: Host) -> mcp.Tool.Result needs { std.sys.Fs, std.
     text_result("{\"reset\":true}")
 }
 
+priv fn run_step_phases(mut host: Host, frames: Option<u64>, instructions: Option<u64>) -> () fails { Fail } {
+    if frames is .Some(n) {
+        step_frames(mut host, n)?
+    }
+    if instructions is .Some(n) {
+        step_instructions(mut host, n)?
+    }
+}
+
 priv fn handle_step(mut host: Host, args: str) -> mcp.Tool.Result {
-    let frames = arg_u64(args, "frames")
-    let instructions = arg_u64(args, "instructions")
+    if check_args(args, ["frames", "instructions"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let frames: Option<u64> = match arg_num(args, "frames") {
+        .Missing => .None,
+        .Bad => return err_result("step frames must be an unsigned integer"),
+        .Value { n } => .Some(n)
+    }
+    let instructions: Option<u64> = match arg_num(args, "instructions") {
+        .Missing => .None,
+        .Bad => return err_result("step instructions must be an unsigned integer"),
+        .Value { n } => .Some(n)
+    }
     if frames is .None && instructions is .None {
         return err_result("step requires frames or instructions")
     }
     if frames is .Some(n) {
-        step_frames(mut host, n) catch {
-            err => return err_result(fail_text(err))
+        if n == 0 {
+            return err_result("step frames must be at least 1")
+        }
+        if n > MAX_STEP_FRAMES {
+            return err_result("frame count is too large")
         }
     }
     if instructions is .Some(n) {
-        step_instructions(mut host, n) catch {
-            err => return err_result(fail_text(err))
+        if n == 0 {
+            return err_result("step instructions must be at least 1")
+        }
+        if n > MAX_INSTRUCTIONS {
+            return err_result("instruction count is too large")
+        }
+    }
+    let snap = snapshot_host(mut host) catch {
+        err => return err_result(fail_text(err))
+    }
+    run_step_phases(mut host, frames, instructions) catch {
+        err => {
+            restore_host_snapshot(mut host, move snap)
+            return err_result(fail_text(err))
         }
     }
     let body = ""
@@ -309,7 +483,14 @@ priv fn handle_step(mut host: Host, args: str) -> mcp.Tool.Result {
 }
 
 priv fn handle_input(mut host: Host, args: str) -> mcp.Tool.Result {
-    let buttons = arg_u64(args, "buttons") ?? 256
+    if check_args(args, ["buttons"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let buttons = match arg_num(args, "buttons") {
+        .Value { n } => n,
+        .Bad => return err_result("input buttons must be an unsigned integer"),
+        .Missing => return err_result("input requires buttons")
+    }
     if buttons > 255 {
         return err_result("input requires buttons in 0..255")
     }
@@ -326,11 +507,22 @@ priv fn handle_input(mut host: Host, args: str) -> mcp.Tool.Result {
 }
 
 priv fn handle_memory_read(mut host: Host, args: str) -> mcp.Tool.Result {
-    let address = arg_u64(args, "address") ?? 65536
+    if check_args(args, ["address", "length"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let address = match arg_num(args, "address") {
+        .Value { n } => n,
+        .Bad => return err_result("memory_read address must be an unsigned integer"),
+        .Missing => return err_result("memory_read requires address")
+    }
     if address > 65535 {
         return err_result("memory_read requires address in 0..65535")
     }
-    let length = arg_u64(args, "length") ?? 1
+    let length = match arg_num(args, "length") {
+        .Missing => 1,
+        .Bad => return err_result("memory_read length must be an unsigned integer"),
+        .Value { n } => n
+    }
     if length == 0 || length > 4096 {
         return err_result("memory_read length must be 1..4096")
     }
@@ -359,8 +551,19 @@ priv fn handle_memory_read(mut host: Host, args: str) -> mcp.Tool.Result {
 }
 
 priv fn handle_memory_write(mut host: Host, args: str) -> mcp.Tool.Result {
-    let address = arg_u64(args, "address") ?? 65536
-    let value = arg_u64(args, "value") ?? 256
+    if check_args(args, ["address", "value"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let address = match arg_num(args, "address") {
+        .Value { n } => n,
+        .Bad => return err_result("memory_write address must be an unsigned integer"),
+        .Missing => return err_result("memory_write requires address")
+    }
+    let value = match arg_num(args, "value") {
+        .Value { n } => n,
+        .Bad => return err_result("memory_write value must be an unsigned integer"),
+        .Missing => return err_result("memory_write requires value")
+    }
     if address > 65535 {
         return err_result("memory_write requires address in 0..65535")
     }
@@ -375,11 +578,14 @@ priv fn handle_memory_write(mut host: Host, args: str) -> mcp.Tool.Result {
     text_result("{\"written\":true}")
 }
 
-priv fn handle_screenshot(mut host: Host) -> mcp.Tool.Result {
+priv fn handle_screenshot(mut host: Host, args: str) -> mcp.Tool.Result {
+    if check_args(args, []) is .Some(msg) {
+        return err_result(move msg)
+    }
     let machine = take_machine(mut host) catch {
         err => return err_result(fail_text(err))
     }
-    let png = gb.png.encode_rgb(gb.machine.framebuffer(machine))
+    let png = gb.png.encode_rgb(gb.machine.framebuffer_view(machine))
     put_machine(mut host, move machine)
     mcp.Tool.Result {
         content: [.Image { data_base64: gb.png.base64(png), mime_type: "image/png" }],
@@ -389,15 +595,33 @@ priv fn handle_screenshot(mut host: Host) -> mcp.Tool.Result {
 }
 
 priv fn handle_audio(mut host: Host, args: str) -> mcp.Tool.Result {
-    let frames = arg_u64(args, "frames") ?? 0
-    let machine = take_machine(mut host) catch {
+    if check_args(args, ["frames"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let frames = match arg_num(args, "frames") {
+        .Value { n } => n,
+        .Bad => return err_result("audio_capture frames must be an unsigned integer"),
+        .Missing => return err_result("audio_capture requires frames")
+    }
+    if frames == 0 || frames > 470 {
+        return err_result("audio_capture frames must be 1..470")
+    }
+    let snap = snapshot_host(mut host) catch {
         err => return err_result(fail_text(err))
     }
+    let machine = take_machine(mut host) catch {
+        err => {
+            restore_host_snapshot(mut host, move snap)
+            return err_result(fail_text(err))
+        }
+    }
     gb.machine.set_audio_capture(mut machine, true)
+    gb.machine.reserve_audio_capture(mut machine, AUDIO_CAPTURE_BOUND)
     put_machine(mut host, move machine)
-    if frames > 0 {
-        step_frames(mut host, frames) catch {
-            err => return err_result(fail_text(err))
+    step_frames(mut host, frames) catch {
+        err => {
+            restore_host_snapshot(mut host, move snap)
+            return err_result(fail_text(err))
         }
     }
     let captured = take_machine(mut host) catch {
@@ -418,7 +642,14 @@ priv fn handle_audio(mut host: Host, args: str) -> mcp.Tool.Result {
 }
 
 priv fn handle_save_state(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sys.Fs } {
-    let path = arg_str(args, "path") ?? ""
+    if check_args(args, ["path"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let path = match arg_text(args, "path") {
+        .Value { text } => text,
+        .Bad => return err_result("save_state path must be a string"),
+        .Missing => return err_result("save_state requires path")
+    }
     if path == "" {
         return err_result("save_state requires path")
     }
@@ -436,7 +667,14 @@ priv fn handle_save_state(mut host: Host, args: str) -> mcp.Tool.Result needs { 
 }
 
 priv fn handle_load_state(mut host: Host, args: str) -> mcp.Tool.Result needs { std.sys.Fs } {
-    let path = arg_str(args, "path") ?? ""
+    if check_args(args, ["path"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let path = match arg_text(args, "path") {
+        .Value { text } => text,
+        .Bad => return err_result("load_state path must be a string"),
+        .Missing => return err_result("load_state requires path")
+    }
     if path == "" {
         return err_result("load_state requires path")
     }
@@ -455,12 +693,71 @@ priv fn handle_load_state(mut host: Host, args: str) -> mcp.Tool.Result needs { 
     text_result("{\"loaded\":true}")
 }
 
-priv fn dispatch(mut host: Host, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Stdio } {
+priv fn handle_rewind(mut host: Host, args: str) -> mcp.Tool.Result {
+    if check_args(args, ["frames", "steps"]) is .Some(msg) {
+        return err_result(move msg)
+    }
+    let frames: Option<u64> = match arg_num(args, "frames") {
+        .Missing => .None,
+        .Bad => return err_result("rewind frames must be an unsigned integer"),
+        .Value { n } => .Some(n)
+    }
+    let steps: Option<u64> = match arg_num(args, "steps") {
+        .Missing => .None,
+        .Bad => return err_result("rewind steps must be an unsigned integer"),
+        .Value { n } => .Some(n)
+    }
+    if frames is .None && steps is .None {
+        return err_result("rewind requires frames or steps")
+    }
+    if frames is .Some(_) && steps is .Some(_) {
+        return err_result("rewind takes either frames or steps")
+    }
+    let amount = if frames is .Some(n) { n } else if steps is .Some(n) { n } else { 0 }
+    if amount == 0 {
+        return err_result("rewind amount must be at least 1")
+    }
+    let machine = take_machine(mut host) catch {
+        err => return err_result(fail_text(err))
+    }
+    if amount >= gb.rewind.len(host.rewind) {
+        put_machine(mut host, move machine)
+        return err_result("rewind is past the buffered frames")
+    }
+    gb.rewind.rewind_back(mut host.rewind, mut machine, amount) catch {
+        err => {
+            put_machine(mut host, move machine)
+            return err_result(gb.rewind.error_text(err))
+        }
+    }
+    put_machine(mut host, move machine)
+    let body = ""
+    body.push("{\"rewound\":")
+    body.push_u64(amount)
+    body.push(",\"frames\":")
+    if host.machine is .Some(m) {
+        body.push_u64(m.frames)
+        body.push(",\"pc\":")
+        body.push_u64(m.pc.to_u64())
+        body.push(",\"cycles\":")
+        body.push_u64(m.cycles)
+    } else {
+        body.push("0")
+    }
+    body.push(",\"rewind_len\":")
+    body.push_u64(gb.rewind.len(host.rewind))
+    body.push(",\"rewind_cap\":")
+    body.push_u64(gb.rewind.capacity(host.rewind))
+    body.push("}")
+    text_result(body)
+}
+
+priv fn dispatch(mut host: Host, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs } {
     let args = call.arguments_raw.clone()
     if call.name == "load" {
         handle_load(mut host, args)
     } else if call.name == "reset" {
-        handle_reset(mut host)
+        handle_reset(mut host, args)
     } else if call.name == "step" {
         handle_step(mut host, args)
     } else if call.name == "input" {
@@ -470,13 +767,15 @@ priv fn dispatch(mut host: Host, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
     } else if call.name == "memory_write" {
         handle_memory_write(mut host, args)
     } else if call.name == "screenshot" {
-        handle_screenshot(mut host)
+        handle_screenshot(mut host, args)
     } else if call.name == "audio_capture" {
         handle_audio(mut host, args)
     } else if call.name == "save_state" {
         handle_save_state(mut host, args)
     } else if call.name == "load_state" {
         handle_load_state(mut host, args)
+    } else if call.name == "rewind" {
+        handle_rewind(mut host, args)
     } else {
         err_result("unknown tool")
     }
@@ -500,7 +799,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let host = Host {
         loaded: false,
         path: "",
-        model: "",
+        model: .Auto,
         machine: .None,
         rewind: gb.rewind.create(REWIND_CAP)
     }
@@ -508,7 +807,9 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     while running {
         let event = runner.next(mut session) catch {
             err => {
-                persist(mut host)
+                persist(mut host) catch {
+                    save_err => std.sys.Stdio.eprintln(fail_text(save_err))
+                }
                 std.sys.Stdio.eprintln(err.message)
                 return 1
             }
@@ -531,6 +832,12 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
             }
         }
     }
-    persist(mut host)
-    0
+    let exit_code: u8 = 0
+    persist(mut host) catch {
+        err => {
+            std.sys.Stdio.eprintln(fail_text(err))
+            exit_code = 1
+        }
+    }
+    exit_code
 }

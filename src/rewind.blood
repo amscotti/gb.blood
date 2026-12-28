@@ -13,11 +13,15 @@ pub struct Buffer {
     head: u64
 }
 
-/// Create a rewind ring buffer that holds at most `cap` states.
+/// Create a rewind ring buffer that holds at most `cap` states (at least one).
 pub fn create(cap: u64) -> Buffer {
     let bound = if cap == 0 { 1 } else { cap }
+    let slots: Vec<Vec<u8>> = []
+    for _ in 0..bound {
+        slots.push([])
+    }
     Buffer {
-        slots: [],
+        slots,
         cap: bound,
         len: 0,
         head: 0
@@ -32,23 +36,42 @@ pub fn len(buf: Buffer) -> u64 {
     buf.len
 }
 
+/// Deep-copy the ring buffer so a caller can roll rewind history back too.
+pub fn clone_buffer(buf: Buffer) -> Buffer {
+    Buffer {
+        slots: buf.slots.clone(),
+        cap: buf.cap,
+        len: buf.len,
+        head: buf.head
+    }
+}
+
 /// Record the current machine. Oldest states are dropped to stay within the bound.
 /// Snapshots omit the APU capture buffer so rewind memory stays bounded while audio is captured.
 pub fn push(mut buf: Buffer, m: gb.machine.Machine) {
     let snap = gb.save.encode_rewind_state(m)
-    if buf.slots.len() < buf.cap {
-        buf.slots.push(snap)
-        buf.len = buf.slots.len()
-        buf.head = buf.len % buf.cap
-        return
-    }
     buf.slots.items.set(buf.head, snap)
     buf.head = (buf.head + 1) % buf.cap
-    buf.len = buf.cap
+    if buf.len < buf.cap {
+        buf.len += 1
+    }
 }
 
 priv fn slot_index(buf: Buffer, age: u64) -> u64 {
     (buf.head + buf.cap - 1 - age) % buf.cap
+}
+
+priv fn restore_age(buf: Buffer, mut m: gb.machine.Machine, age: u64) -> () fails { Error } {
+    let snap = buf.slots[slot_index(buf, age)].clone()
+    let capturing = gb.machine.audio_capturing(m)
+    let audio = gb.machine.audio_bytes(m)
+    let live_on = gb.machine.audio_live_on(m)
+    let live_audio = gb.machine.audio_live_bytes(m)
+    gb.save.decode_state(mut m, snap) catch {
+        err => fail .BadState(err)
+    }
+    gb.machine.restore_audio_capture(mut m, capturing, move audio)
+    gb.machine.restore_audio_live(mut m, live_on, move live_audio)
 }
 
 /// Restore the machine to the state `age` frames back. Age 0 is the newest snapshot.
@@ -56,13 +79,18 @@ pub fn restore(buf: Buffer, mut m: gb.machine.Machine, age: u64) -> () fails { E
     if buf.len == 0 || age >= buf.len {
         fail .Empty
     }
-    let snap = buf.slots[slot_index(buf, age)].clone()
-    let capturing = gb.machine.audio_capturing(m)
-    let audio = gb.machine.audio_bytes(m)
-    gb.save.decode_state(mut m, snap) catch {
-        err => fail .BadState(err)
+    restore_age(buf, mut m, age)?
+}
+
+/// Restore the machine `frames` frames back and discard newer snapshots so a
+/// later rewind continues backwards instead of replaying forward.
+pub fn rewind_back(mut buf: Buffer, mut m: gb.machine.Machine, frames: u64) -> () fails { Error } {
+    if frames == 0 || buf.len == 0 || frames >= buf.len {
+        fail .Empty
     }
-    gb.machine.restore_audio_capture(mut m, capturing, move audio)
+    restore_age(buf, mut m, frames)?
+    buf.head = (buf.head + buf.cap - (frames % buf.cap)) % buf.cap
+    buf.len -= frames
 }
 
 pub fn error_text(err: Error) -> str {

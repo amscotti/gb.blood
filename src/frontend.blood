@@ -2,36 +2,46 @@ namespace gb.frontend
 
 @derive(Eq, Show)
 pub enum Error {
-    Sdl,
+    Sdl { detail: str },
+    Budget,
+    Audio,
     Load(gb.cartridge.Error),
     Machine(gb.machine.Error),
     Save(gb.save.Error),
     Controls(gb.controls.Error),
     Io,
-    BadRom
+    BadRom { path: str }
 }
 
 pub fn error_text(err: Error) -> str {
     match err {
-        .Sdl => "SDL3 front end failed",
+        .Sdl { detail } => if detail.len() > 0 { "SDL3 front end failed: $detail" } else { "SDL3 front end failed" },
+        .Budget => "emulation exceeded cycle budget",
+        .Audio => "audio queue exceeded its bound",
         .Load(load_err) => gb.cartridge.error_text(load_err),
         .Machine(machine_err) => gb.machine.error_text(machine_err),
         .Save(save_err) => gb.save.error_text(save_err),
         .Controls(ctrl_err) => gb.controls.error_text(ctrl_err),
         .Io => "front end file I/O failed",
-        .BadRom => "failed to read ROM"
+        .BadRom { path } => "failed to read ROM: $path"
     }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScaleMode {
+    Integer,
+    Aspect
 }
 
 pub struct Options {
     pub rom_path: str,
-    pub model: str,
+    pub model: gb.machine.Model,
     pub frames: u64,
     pub dump_fb: str,
     pub dump_json: str,
     pub dump_present: str,
     pub controls_path: str,
-    pub scale: str,
+    pub scale: ScaleMode,
     pub fullscreen: bool,
     pub resize_w: i32,
     pub resize_h: i32,
@@ -46,11 +56,27 @@ pub struct Options {
     pub leave_fullscreen: bool
 }
 
-priv fn load_machine(path: str, model: str) -> gb.machine.Machine needs { std.sys.Fs } fails { Error } {
-    let bytes = std.sys.Fs.read(path) catch {
-        std.sys.IoError { .. } => fail .BadRom
+priv fn sdl_fail() -> Error needs { gb.sdl.Sys } {
+    let buf = Vec.filled(256, 0u8)
+    let n = gb.sdl.Sys.error_message(mut buf)
+    if n <= 0 {
+        return .Sdl { detail: "" }
     }
-    let cart = gb.cartridge.load_image(bytes) catch {
+    let detail = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
+    .Sdl { detail }
+}
+
+priv fn load_machine(path: str, model: gb.machine.Model) -> gb.machine.Machine needs { std.sys.Fs } fails { Error } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => fail .BadRom { path: path.clone() }
+    }
+    if st.len > 67_108_864 {
+        fail .BadRom { path: path.clone() }
+    }
+    let bytes_obj = std.sys.Fs.read_regular_bounded(path, 67_108_864) catch {
+        std.sys.IoError { .. } => fail .BadRom { path: path.clone() }
+    }
+    let cart = gb.cartridge.load_image(bytes_obj.into_vec()) catch {
         err => fail .Load(err)
     }
     if gb.cartridge.has_battery(cart) {
@@ -58,18 +84,7 @@ priv fn load_machine(path: str, model: str) -> gb.machine.Machine needs { std.sy
             err => fail .Save(err)
         }
     }
-    let use_cgb = if model == "cgb" {
-        true
-    } else if model == "dmg" {
-        false
-    } else {
-        cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
-    }
-    let machine = if use_cgb {
-        gb.machine.boot_model(cart, true)?
-    } else {
-        gb.machine.boot(cart)?
-    } catch {
+    let machine = gb.machine.boot_for_model(cart, model) catch {
         err => fail .Machine(err)
     }
     gb.machine.set_audio_live(mut machine, true)
@@ -84,14 +99,20 @@ priv fn persist_battery(path: str, machine: gb.machine.Machine) -> () needs { st
     }
 }
 
+priv fn persist_battery_best_effort(path: str, machine: gb.machine.Machine) needs { std.sys.Fs, std.sys.Stdio } {
+    persist_battery(path, machine) catch {
+        err => std.sys.Stdio.eprintln(gb.frontend.error_text(err))
+    }
+}
+
 priv fn run_until_frame(mut machine: gb.machine.Machine) -> () fails { Error } {
     let target = machine.frames + 1
     while machine.frames < target {
         gb.cpu.step(mut machine) catch {
             err => fail .Machine(err)
         }
-        if machine.cycles > target * 70224 * 8 + 2000000 {
-            fail .Sdl
+        if machine.cycles > target.saturating_mul(70_224).saturating_mul(8).saturating_add(2_000_000) {
+            fail .Budget
         }
     }
 }
@@ -106,38 +127,56 @@ priv fn pad_held(button: i32) -> bool needs { gb.sdl.Sys } {
 
 priv fn collect_buttons(map: gb.controls.Map) -> u8 needs { gb.sdl.Sys } {
     let buttons: u8 = 0
-    if key_held(map.right) || pad_held(map.pad_right) { buttons = buttons | 0x01 }
-    if key_held(map.left) || pad_held(map.pad_left) { buttons = buttons | 0x02 }
-    if key_held(map.up) || pad_held(map.pad_up) { buttons = buttons | 0x04 }
-    if key_held(map.down) || pad_held(map.pad_down) { buttons = buttons | 0x08 }
-    if key_held(map.a) || pad_held(map.pad_a) { buttons = buttons | 0x10 }
-    if key_held(map.b) || pad_held(map.pad_b) { buttons = buttons | 0x20 }
-    if key_held(map.select) || pad_held(map.pad_select) { buttons = buttons | 0x40 }
-    if key_held(map.start) || pad_held(map.pad_start) { buttons = buttons | 0x80 }
+    if key_held(map.right) || pad_held(map.pad_right) { buttons |= 0x01 }
+    if key_held(map.left) || pad_held(map.pad_left) { buttons |= 0x02 }
+    if key_held(map.up) || pad_held(map.pad_up) { buttons |= 0x04 }
+    if key_held(map.down) || pad_held(map.pad_down) { buttons |= 0x08 }
+    if key_held(map.a) || pad_held(map.pad_a) { buttons |= 0x10 }
+    if key_held(map.b) || pad_held(map.pad_b) { buttons |= 0x20 }
+    if key_held(map.select) || pad_held(map.pad_select) { buttons |= 0x40 }
+    if key_held(map.start) || pad_held(map.pad_start) { buttons |= 0x80 }
     let axis_x = gb.sdl.Sys.gamepad_axis(0)
     let axis_y = gb.sdl.Sys.gamepad_axis(1)
-    if axis_x > 16000 { buttons = buttons | 0x01 }
-    if axis_x < -16000 { buttons = buttons | 0x02 }
-    if axis_y > 16000 { buttons = buttons | 0x08 }
-    if axis_y < -16000 { buttons = buttons | 0x04 }
+    if axis_x > 16000 { buttons |= 0x01 }
+    if axis_x < -16000 { buttons |= 0x02 }
+    if axis_y > 16000 { buttons |= 0x08 }
+    if axis_y < -16000 { buttons |= 0x04 }
     buttons
 }
 
-priv fn event_path() -> str needs { gb.sdl.Sys } {
+priv fn event_path() -> str needs { gb.sdl.Sys, std.sys.Stdio } {
     let buf = Vec.filled(4096, 0u8)
     let n = gb.sdl.Sys.copy_event_path(mut buf)
-    if n <= 0 {
+    if n < 0 {
+        std.sys.Stdio.eprintln("dropped or selected ROM path was too long; ignoring it")
+        return ""
+    }
+    if n == 0 {
         return ""
     }
     let bytes = buf.slice(0, n.to_u64())
-    std.text.from_utf8(bytes) ?? ""
+    let text = std.text.from_utf8(bytes) ?? ""
+    if text == "" {
+        std.sys.Stdio.eprintln("dropped or selected ROM path is not valid UTF-8; ignoring it")
+    }
+    text
 }
 
-priv fn scale_mode_id(scale: str) -> i32 {
-    if scale == "aspect" { 1 } else { 0 }
+priv fn scale_mode_id(scale: ScaleMode) -> i32 {
+    match scale {
+        .Integer => 0,
+        .Aspect => 1
+    }
 }
 
-priv fn write_probe(path: str, machine: gb.machine.Machine, scale: str) -> () needs { gb.sdl.Sys, std.sys.Fs } fails { Error } {
+priv fn scale_name(scale: ScaleMode) -> str {
+    match scale {
+        .Integer => "integer",
+        .Aspect => "aspect"
+    }
+}
+
+priv fn write_probe(path: str, machine: gb.machine.Machine, scale: ScaleMode) -> () needs { gb.sdl.Sys, std.sys.Fs } fails { Error } {
     if path == "" {
         return
     }
@@ -151,7 +190,7 @@ priv fn write_probe(path: str, machine: gb.machine.Machine, scale: str) -> () ne
     s.push(",\"fullscreen\":")
     s.push_u64(gb.sdl.Sys.is_fullscreen().to_u64())
     s.push(",\"scale\":\"")
-    s.push(scale)
+    s.push(scale_name(scale))
     s.push("\",\"scale_mode\":")
     s.push_u64(gb.sdl.Sys.scale_mode().to_u64())
     s.push(",\"dest_x\":")
@@ -189,41 +228,49 @@ priv fn write_probe(path: str, machine: gb.machine.Machine, scale: str) -> () ne
 /// Run the SDL3 desktop front end.
 pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } fails { Error } {
     if gb.sdl.Sys.init() != 0 {
-        fail .Sdl
+        fail sdl_fail()
     }
     defer gb.sdl.Sys.quit()
     let fullscreen = if opts.fullscreen { 1 } else { 0 }
     if gb.sdl.Sys.open_window(640, 576, fullscreen) != 0 {
-        fail .Sdl
+        fail sdl_fail()
     }
     let _ = gb.sdl.Sys.set_scale_mode(scale_mode_id(opts.scale))
     if opts.resize_w > 0 && opts.resize_h > 0 {
         if gb.sdl.Sys.set_size(opts.resize_w, opts.resize_h) != 0 {
-            fail .Sdl
+            fail sdl_fail()
         }
         let _ = gb.sdl.Sys.set_scale_mode(scale_mode_id(opts.scale))
     }
     if gb.sdl.Sys.audio_start() != 0 {
-        std.sys.Stdio.eprintln("SDL audio device unavailable; queue remains bounded\n")
+        std.sys.Stdio.eprintln("SDL audio device unavailable; continuing without sound")
     }
     if opts.stall_audio {
         let _ = gb.sdl.Sys.audio_pause(1)
     }
     if opts.virtual_gamepad {
         if gb.sdl.Sys.attach_virtual_gamepad() != 0 {
-            fail .Sdl
+            fail sdl_fail()
         }
     }
     let controls_path = if opts.controls_path == "" { "controls.json" } else { opts.controls_path.clone() }
-    let map = gb.controls.load_file(controls_path) catch {
-        err => fail .Controls(err)
+    let map = if opts.controls_path == "" {
+        gb.controls.load_file(controls_path) catch {
+            err => fail .Controls(err)
+        }
+    } else {
+        gb.controls.load_explicit_file(opts.controls_path) catch {
+            err => fail .Controls(err)
+        }
     }
     let rom_path = opts.rom_path.clone()
     let machine = load_machine(rom_path, opts.model)?
     if opts.drop_path != "" {
         gb.sdl.Sys.inject_drop(std.bytes.of_str(opts.drop_path))
     }
-    if opts.open_dialog || opts.dialog_file != "" {
+    if opts.dialog_file != "" {
+        gb.sdl.Sys.complete_dialog(std.bytes.of_str(opts.dialog_file))
+    } else if opts.open_dialog {
         gb.sdl.Sys.show_open_dialog()
     }
     if opts.press_key >= 0 {
@@ -233,7 +280,6 @@ pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } 
         let _ = gb.sdl.Sys.virtual_button(opts.pad_button, 1)
     }
     let running = true
-    let opened_dialog_file = false
     let frame_limit = opts.frames
     while running {
         let kind = gb.sdl.Sys.poll()
@@ -245,8 +291,16 @@ pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } 
             let path = event_path()
             if path != "" {
                 persist_battery(rom_path, machine)?
-                rom_path = path
-                machine = load_machine(rom_path, opts.model)?
+                let loaded: Option<gb.machine.Machine> = try { .Some(load_machine(path, opts.model)?) } catch {
+                    err => {
+                        std.sys.Stdio.eprintln(gb.frontend.error_text(err))
+                        .None
+                    }
+                }
+                if loaded is .Some(next) {
+                    rom_path = path
+                    machine = next.clone()
+                }
             }
         } else if kind == 5 {
             let key = gb.sdl.Sys.event_key()
@@ -255,7 +309,10 @@ pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } 
                 running = false
             } else if down && key == 68 {
                 let next = if gb.sdl.Sys.is_fullscreen() != 0 { 0 } else { 1 }
-                let _ = gb.sdl.Sys.set_fullscreen(next)
+                if gb.sdl.Sys.set_fullscreen(next) != 0 {
+                    persist_battery_best_effort(rom_path, machine)
+                    fail sdl_fail()
+                }
             } else if down && key == 18 {
                 gb.sdl.Sys.show_open_dialog()
             } else if down && key == 59 {
@@ -263,38 +320,40 @@ pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } 
                 let _ = gb.sdl.Sys.set_scale_mode(next)
             }
         }
-        if opts.dialog_file != "" && !opened_dialog_file && machine.frames >= 1 {
-            gb.sdl.Sys.complete_dialog(std.bytes.of_str(opts.dialog_file))
-            opened_dialog_file = true
-        }
-        gb.machine.set_buttons(mut machine, collect_buttons(map))
-        run_until_frame(mut machine)?
-        if !opts.stall_audio {
-            let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
-        } else {
-            let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
-        }
-        let samples = gb.machine.take_audio_live(mut machine)
-        if samples.len() > 0 {
-            let _ = gb.sdl.Sys.audio_queue(samples)
-        }
-        if gb.sdl.Sys.audio_queued() > gb.sdl.Sys.audio_bound() {
-            fail .Sdl
-        }
-        if gb.machine.audio_live_len(machine) > gb.machine.audio_live_bound() {
-            fail .Sdl
-        }
-        if frame_limit > 0 && machine.frames >= frame_limit {
-            running = false
-        } else if frame_limit == 0 {
-            gb.sdl.Sys.delay(16)
+        if running {
+            gb.machine.set_buttons(mut machine, collect_buttons(map))
+            run_until_frame(mut machine) catch {
+                err => {
+                    persist_battery_best_effort(rom_path, machine)
+                    fail err
+                }
+            }
+            if gb.sdl.Sys.present_rgb(gb.machine.framebuffer_view(machine)) != 0 {
+                persist_battery_best_effort(rom_path, machine)
+                fail sdl_fail()
+            }
+            let samples = gb.machine.take_audio_live(mut machine)
+            if samples.len() > 0 && gb.sdl.Sys.audio_queue(samples) < 0 {
+                persist_battery_best_effort(rom_path, machine)
+                fail .Audio
+            }
+            if gb.sdl.Sys.audio_queued() > gb.sdl.Sys.audio_bound() {
+                persist_battery_best_effort(rom_path, machine)
+                fail .Audio
+            }
+            if frame_limit > 0 && machine.frames >= frame_limit {
+                running = false
+            } else if frame_limit == 0 {
+                gb.sdl.Sys.pace()
+            }
         }
     }
+    persist_battery(rom_path, machine)?
     if opts.leave_fullscreen {
         if gb.sdl.Sys.set_fullscreen(0) != 0 {
-            fail .Sdl
+            fail sdl_fail()
         }
-        let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
+        let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer_view(machine))
     }
     if opts.dump_fb != "" {
         std.sys.Fs.write(opts.dump_fb, gb.machine.framebuffer(machine)) catch {
@@ -307,20 +366,22 @@ pub fn run(opts: Options) -> () needs { gb.sdl.Sys, std.sys.Fs, std.sys.Stdio } 
         }
     }
     if opts.dump_present != "" {
-        let _ = gb.sdl.Sys.present_rgb(gb.machine.framebuffer(machine))
         let w = gb.sdl.Sys.present_w()
         let h = gb.sdl.Sys.present_h()
         if w <= 0 || h <= 0 {
-            fail .Sdl
+            fail sdl_fail()
         }
-        let buf = Vec.filled((w * h * 3).to_u64(), 0u8)
-        if gb.sdl.Sys.read_present(mut buf) != 0 {
-            fail .Sdl
+        let present_bytes = w.to_u64() * h.to_u64() * 3
+        if present_bytes > 536_870_912 {
+            fail .Io
+        }
+        let buf = Vec.filled(present_bytes, 0u8)
+        if gb.sdl.Sys.present_read(gb.machine.framebuffer_view(machine), mut buf) != 0 {
+            fail sdl_fail()
         }
         std.sys.Fs.write(opts.dump_present, buf) catch {
             std.sys.IoError { .. } => fail .Io
         }
     }
     write_probe(opts.probe_path, machine, opts.scale)?
-    persist_battery(rom_path, machine)?
 }

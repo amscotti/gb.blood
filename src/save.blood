@@ -1,10 +1,7 @@
 namespace gb.save
 
-const BGB_MAGIC_0: u8 = 0x42
-const BGB_MAGIC_1: u8 = 0x47
-const BGB_MAGIC_2: u8 = 0x42
-const BGB_MAGIC_3: u8 = 0x31
-const BGB_VERSION: u32 = 1
+const BGB_VERSION: u32 = 3
+const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024
 
 @derive(Copy, Eq, Show)
 pub enum Error {
@@ -15,7 +12,10 @@ pub enum Error {
     BadMagic,
     UnknownVersion { version: u32 },
     ModelMismatch,
+    RomMismatch,
     Truncated,
+    TooLarge { len: u64 },
+    ChecksumMismatch,
     BadState
 }
 
@@ -28,14 +28,39 @@ pub fn error_text(err: Error) -> str {
         .BadMagic => "save state is not a .bgb container",
         .UnknownVersion { version } => "unsupported save state version $version",
         .ModelMismatch => "save state model does not match the loaded machine",
+        .RomMismatch => "save state is for a different ROM",
         .Truncated => "save state is truncated",
+        .TooLarge { len } => "save state is too large ($len bytes)",
+        .ChecksumMismatch => "save state checksum mismatch",
         .BadState => "save state payload is malformed"
     }
 }
 
-/// Path of the `.sav` file beside a ROM.
+/// Path of the `.sav` file beside a ROM, replacing the ROM extension like SameBoy does.
 pub fn battery_path(rom_path: str) -> str {
-    "$rom_path.sav"
+    let n = rom_path.len()
+    let slash: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if rom_path.byte(i) == '/' {
+            slash = i + 1
+        }
+        i += 1
+    }
+    let dot: u64 = 0
+    i = slash
+    while i < n {
+        if rom_path.byte(i) == '.' {
+            dot = i
+        }
+        i += 1
+    }
+    if dot > slash {
+        let stem = rom_path[..dot]
+        "$stem.sav"
+    } else {
+        "$rom_path.sav"
+    }
 }
 
 priv fn temp_path(path: str) -> str {
@@ -49,18 +74,21 @@ priv fn codec_error(err: gb.codec.Error) -> Error {
     }
 }
 
-/// Write `bytes` to `path` by creating a temporary file and renaming it into place.
+/// Write `bytes` to `path` by writing a durable temporary file and renaming it into place.
 /// When `interrupt_before_rename` is true, the write stops after the temporary file
 /// exists and before the rename, leaving any existing `path` unchanged.
 pub fn write_atomic(path: str, bytes: Vec<u8>, interrupt_before_rename: bool) -> () needs { std.sys.Fs } fails { Error } {
-    let tmp = temp_path(path)
-    std.sys.Fs.write(tmp, bytes) catch {
-        std.sys.IoError { .. } => fail .Io
-    }
     if interrupt_before_rename {
+        let tmp = temp_path(path)
+        std.sys.Fs.write(tmp, bytes) catch {
+            std.sys.IoError { .. } => fail .Io
+        }
+        std.sys.Fs.remove(tmp) catch {
+            std.sys.IoError { .. } => fail .Io
+        }
         fail .Interrupted
     }
-    std.sys.Fs.rename(tmp, path) catch {
+    std.sys.Fs.write_durable(path, bytes, .Stable) catch {
         std.sys.IoError { .. } => fail .Io
     }
 }
@@ -84,25 +112,37 @@ pub fn load_battery_file(mut cart: gb.cartridge.Cartridge, path: str) -> bool ne
     if !gb.cartridge.has_battery(cart) {
         fail .NotBattery
     }
-    let data = std.sys.Fs.read(path) catch {
+    let ram_len = gb.cartridge.battery_ram_len(cart)
+    let expected = if gb.cartridge.has_rtc(cart) { ram_len + 18 } else { ram_len }
+    let legacy_len = ram_len + 14
+    let st = std.sys.Fs.stat(path) catch {
         std.sys.IoError { .. } => fail .Io
     }
-    gb.cartridge.load_battery(mut cart, data) catch {
+    if st.len != expected && !(gb.cartridge.has_rtc(cart) && st.len == legacy_len) {
+        fail .Battery(.BadLength { len: st.len, expected })
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, expected) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+    gb.cartridge.load_battery(mut cart, bytes.into_vec()) catch {
         err => fail .Battery(err)
     }
     true
 }
 
+priv fn payload_crc(payload: Vec<u8>) -> u32 {
+    std.hash.crc32(payload.view_of())
+}
+
 priv fn wrap_state(m: gb.machine.Machine, payload: Vec<u8>) -> Vec<u8> {
     let out: Vec<u8> = []
-    out.push_byte(BGB_MAGIC_0)
-    out.push_byte(BGB_MAGIC_1)
-    out.push_byte(BGB_MAGIC_2)
-    out.push_byte(BGB_MAGIC_3)
+    out.push_bytes(b"BGB1")
     out.push_u32_le(BGB_VERSION)
     out.push_byte(if m.hw_cgb { 1 } else { 0 })
+    out.push_u32_le(m.cart.rom_crc)
     out.push_u32_le(payload.len().to_u32())
     out.push_bytes(payload.view_of())
+    out.push_u32_le(payload_crc(payload))
     out
 }
 
@@ -118,28 +158,57 @@ pub fn encode_rewind_state(m: gb.machine.Machine) -> Vec<u8> {
 
 /// Decode a versioned `.bgb` save state onto a loaded machine.
 pub fn decode_state(mut m: gb.machine.Machine, data: Vec<u8>) -> () fails { Error } {
-    if data.len() < 13 {
+    if data.len() > MAX_STATE_BYTES {
+        fail .TooLarge { len: data.len() }
+    }
+    if data.len() < 17 {
         fail .Truncated
     }
-    if data.byte(0) != BGB_MAGIC_0 || data.byte(1) != BGB_MAGIC_1 || data.byte(2) != BGB_MAGIC_2 || data.byte(3) != BGB_MAGIC_3 {
+    if data.byte(0) != 0x42 || data.byte(1) != 0x47 || data.byte(2) != 0x42 || data.byte(3) != 0x31 {
         fail .BadMagic
     }
     let version = data.byte(4).to_u32() | (data.byte(5).to_u32() << 8) | (data.byte(6).to_u32() << 16) | (data.byte(7).to_u32() << 24)
     if version != BGB_VERSION {
         fail .UnknownVersion { version }
     }
+    let header_len = 17
+    if data.len() < header_len + 4 {
+        fail .Truncated
+    }
     let model = data.byte(8)
     let expect_cgb = m.hw_cgb
     if (model == 1) != expect_cgb || (model != 0 && model != 1) {
         fail .ModelMismatch
     }
-    let payload_len = data.byte(9).to_u32() | (data.byte(10).to_u32() << 8) | (data.byte(11).to_u32() << 16) | (data.byte(12).to_u32() << 24)
-    if data.len() != 13 + payload_len.to_u64() {
+    let rom_crc = data.byte(9).to_u32()
+        | (data.byte(10).to_u32() << 8)
+        | (data.byte(11).to_u32() << 16)
+        | (data.byte(12).to_u32() << 24)
+    if rom_crc != m.cart.rom_crc {
+        fail .RomMismatch
+    }
+    let payload_len = data.byte(13).to_u32()
+        | (data.byte(14).to_u32() << 8)
+        | (data.byte(15).to_u32() << 16)
+        | (data.byte(16).to_u32() << 24)
+    let payload_u64 = payload_len.to_u64()
+    if payload_u64 > MAX_STATE_BYTES - (header_len + 4) {
+        fail .TooLarge { len: data.len() }
+    }
+    if data.len() != header_len + 4 + payload_u64 {
         fail .Truncated
     }
-    let payload = Vec.filled(payload_len.to_u64(), 0u8)
-    for i in 0..payload_len.to_u64() {
-        payload.items.set(i, data.byte(13 + i))
+    let crc_at = header_len + payload_u64
+    let expect_crc = data.byte(crc_at).to_u32()
+        | (data.byte(crc_at + 1).to_u32() << 8)
+        | (data.byte(crc_at + 2).to_u32() << 16)
+        | (data.byte(crc_at + 3).to_u32() << 24)
+    let payload = Vec.filled(payload_u64, 0u8)
+    for i in 0..payload_u64 {
+        payload.items.set(i, data.byte(header_len + i))
+    }
+    if payload_crc(payload) != expect_crc {
+        fail .ChecksumMismatch
     }
     gb.machine.decode_state(mut m, payload) catch {
         err => fail codec_error(err)
@@ -151,8 +220,14 @@ pub fn write_state(path: str, m: gb.machine.Machine) -> () needs { std.sys.Fs } 
 }
 
 pub fn read_state(mut m: gb.machine.Machine, path: str) -> () needs { std.sys.Fs } fails { Error } {
-    let data = std.sys.Fs.read(path) catch {
+    let st = std.sys.Fs.stat(path) catch {
         std.sys.IoError { .. } => fail .Io
     }
-    decode_state(mut m, data)?
+    if st.len > MAX_STATE_BYTES {
+        fail .TooLarge { len: st.len }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_STATE_BYTES) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+    decode_state(mut m, bytes.into_vec())?
 }

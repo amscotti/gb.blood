@@ -81,3 +81,23 @@ test "joypad buttons round-trip through a save state" {
     gb.save.decode_state(mut restored, saved)?
     assert gb.machine.buttons(restored) == 0x81
 }
+
+test "controls.json with trailing content is rejected" {
+    let message = try {
+        let _ = gb.controls.parse("{\"keyboard\":{\"a\":\"X\"}} trailing")?
+        ""
+    } catch {
+        err => gb.controls.error_text(err)
+    }
+    assert message.contains("malformed")
+}
+
+test "controls.json with non-object content is rejected" {
+    let message = try {
+        let _ = gb.controls.parse("[1, 2, 3]")?
+        ""
+    } catch {
+        err => gb.controls.error_text(err)
+    }
+    assert message.contains("malformed")
+}

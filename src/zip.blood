@@ -4,6 +4,8 @@ namespace gb.zip
 pub enum Error {
     Truncated
     Malformed
+    UnsupportedZip64
+    TooLarge { size: u64 }
     UnsupportedMethod { method: u16 }
     Encrypted
     NoRom
@@ -12,7 +14,9 @@ pub enum Error {
     ChecksumMismatch
 }
 
-struct Entry {
+const MAX_ROM_BYTES: u64 = 8 * 1024 * 1024
+
+priv struct Entry {
     name: str,
     method: u16,
     flags: u16,
@@ -56,9 +60,7 @@ priv fn slice_copy(data: [u8], from: u64, len: u64) -> Vec<u8> fails { Error } {
 
 priv fn name_from(data: [u8], from: u64, len: u64) -> str fails { Error } {
     let bytes = slice_copy(data, from, len)?
-    std.text.from_utf8(bytes) catch {
-        std.Malformed { .. } => fail .Malformed
-    }
+    std.text.from_utf8_lossy(bytes)
 }
 
 priv fn ascii_lower_byte(b: u8) -> u8 {
@@ -136,16 +138,19 @@ priv fn parse_central(data: [u8]) -> Vec<Entry> fails { Error } {
     let entries_total = u16_at(data, eocd + 10)?
     let cd_size = u32_at(data, eocd + 12)?
     let cd_offset = u32_at(data, eocd + 16)?
-    if disk != 0 || cd_disk != 0 || entries_disk != entries_total {
-        fail .Malformed
-    }
     if entries_total == 0xffff || cd_size == 0xffffffff || cd_offset == 0xffffffff {
+        fail .UnsupportedZip64
+    }
+    if disk != 0 || cd_disk != 0 || entries_disk != entries_total {
         fail .Malformed
     }
     let count = entries_total.to_u64()
     let start = cd_offset.to_u64()
     let size = cd_size.to_u64()
     if start > data.len() || size > data.len() - start || start + size > eocd {
+        fail .Truncated
+    }
+    if count > size / 46 {
         fail .Truncated
     }
     let entries = Vec.with_capacity<Entry>(count)
@@ -172,7 +177,7 @@ priv fn parse_central(data: [u8]) -> Vec<Entry> fails { Error } {
         let comment_len = u16_at(data, at + 32)?.to_u64()
         let local_offset = u32_at(data, at + 42)?.to_u64()
         if compressed_size == 0xffffffff || uncompressed_size == 0xffffffff || local_offset == 0xffffffff {
-            fail .Malformed
+            fail .UnsupportedZip64
         }
         let name_at = at + 46
         let name = name_from(data, name_at, name_len)?
@@ -204,6 +209,9 @@ priv fn extract_entry(data: [u8], entry: Entry) -> Vec<u8> fails { Error } {
     let name_len = u16_at(data, local + 26)?.to_u64()
     let extra_len = u16_at(data, local + 28)?.to_u64()
     let payload_at = local + 30 + name_len + extra_len
+    if entry.uncompressed_size > MAX_ROM_BYTES {
+        fail .TooLarge { size: entry.uncompressed_size }
+    }
     let compressed = slice_copy(data, payload_at, entry.compressed_size)?
     let plain = if entry.method == 0 {
         if entry.compressed_size != entry.uncompressed_size {

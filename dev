@@ -21,17 +21,17 @@ need_sdl() {
 }
 
 need_toolchain() {
-    if ! grep -q 'toolchain: "0.0.23"' "$ROOT/package.blood"; then
-        echo "package.blood must pin Blood 0.0.23" >&2
+    if ! grep -q 'toolchain: "0.0.25"' "$ROOT/package.blood"; then
+        echo "package.blood must pin Blood 0.0.25" >&2
         exit 1
     fi
     BLOOD=$(blood_bin)
     export PATH="$(dirname "$BLOOD"):$PATH"
     ver=$("$BLOOD" --version)
     case "$ver" in
-        *0.0.23*) ;;
+        *0.0.25*) ;;
         *)
-            echo "expected Blood 0.0.23, got: $ver" >&2
+            echo "expected Blood 0.0.25, got: $ver" >&2
             exit 1
             ;;
     esac
@@ -56,7 +56,9 @@ case "$cmd" in
         ;;
     test)
         need_toolchain
+        blood build
         blood test
+        python3 "$ROOT/tests/cli_tests.py"
         ;;
     lint)
         need_toolchain

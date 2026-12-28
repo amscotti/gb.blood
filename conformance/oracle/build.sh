@@ -41,7 +41,11 @@ if [ ! -d "$SRC/Core" ]; then
 fi
 
 # Build SameBoy open-source boot ROMs with RGBDS.
-make -C "$SRC" bootroms -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" >/dev/null 2>/dev/null
+if ! make -C "$SRC" bootroms -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" >"$BUILD/bootroms.log" 2>&1; then
+    cat "$BUILD/bootroms.log" >&2
+    echo "SameBoy boot ROM build failed" >&2
+    exit 1
+fi
 
 BOOT="$SRC/build/bin/BootROMs"
 for rom in dmg_boot.bin cgb_boot.bin cgb0_boot.bin mgb_boot.bin; do

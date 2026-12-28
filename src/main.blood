@@ -4,6 +4,9 @@ pub fn version_text() -> str {
     "gb 0.0.0\n"
 }
 
+const MAX_FRAMES: u64 = (std.u64.MAX - 2_000_000) / (70_224 * 8)
+const MAX_ROM_FILE_BYTES: u64 = 67_108_864
+
 priv fn write_out(text: str) -> u8 needs { std.sys.Stdio } {
     try {
         std.sys.Stdio.write_out(text)?
@@ -18,17 +21,38 @@ priv fn write_err(text: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn load_error_text(err: gb.cartridge.Error) -> str {
-    gb.cartridge.error_text(err)
+priv fn usage_err(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    2
 }
 
-priv fn parse_u64_arg(text: str) -> u64 {
-    std.num.parse_u64(text) ?? 0
+priv struct ArgError {
+    message: str
 }
 
-struct HeadlessOpts {
+priv fn arg_error(message: str) -> ArgError {
+    ArgError { message: message.clone() }
+}
+
+priv fn parse_u64_arg(flag: str, text: str) -> u64 fails { ArgError } {
+    let parsed = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => fail arg_error("invalid value for $flag: $text"),
+        std.Overflow { .. } => fail arg_error("invalid value for $flag: $text")
+    }
+    parsed
+}
+
+priv fn parse_i32_arg(flag: str, text: str) -> i32 fails { ArgError } {
+    let n = parse_u64_arg(flag, text)?
+    if n > 2_147_483_647 {
+        fail arg_error("invalid value for $flag: $text")
+    }
+    n.to_i32()
+}
+
+priv struct HeadlessOptions {
     rom_path: str,
-    model: str,
+    model: gb.machine.Model,
     frames: u64,
     dump_fb: str,
     dump_json: str,
@@ -37,80 +61,94 @@ struct HeadlessOpts {
     save_state: str,
     rewind_back: u64,
     input_path: str,
-    probe_path: str
+    probe_path: str,
+    progressed: bool
 }
 
-priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
-    if opts.model != "dmg" && opts.model != "cgb" && opts.model != "" {
-        return write_err("unknown model: ${opts.model}\n")
+priv fn run_headless(mut opts: HeadlessOptions) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let st = std.sys.Fs.stat(opts.rom_path) catch {
+        std.sys.IoError { .. } => return write_err("failed to read ROM: ${opts.rom_path}")
     }
-    let bytes = std.sys.Fs.read(opts.rom_path) catch {
-        std.sys.IoError { .. } => return write_err("failed to read ROM: ${opts.rom_path}\n")
+    if st.len > MAX_ROM_FILE_BYTES {
+        return write_err("ROM file is too large: ${opts.rom_path}")
     }
-    let cart = gb.cartridge.load_image(bytes) catch {
+    let bytes_obj = std.sys.Fs.read_regular_bounded(opts.rom_path, MAX_ROM_FILE_BYTES) catch {
+        std.sys.IoError { .. } => return write_err("failed to read ROM: ${opts.rom_path}")
+    }
+    let cart = gb.cartridge.load_image(bytes_obj.into_vec()) catch {
         err => {
-            let msg = load_error_text(err)
-            return write_err("$msg\n")
+            let msg = gb.cartridge.error_text(err)
+            return write_err("$msg")
         }
     }
     if gb.cartridge.has_battery(cart) {
         gb.save.load_battery_file(mut cart, gb.save.battery_path(opts.rom_path)) catch {
             err => {
                 let msg = gb.save.error_text(err)
-                return write_err("$msg\n")
+                return write_err("$msg")
             }
         }
     }
-    let use_cgb = if opts.model == "cgb" {
-        true
-    } else if opts.model == "dmg" {
-        false
-    } else {
-        cart.header.cgb_flag == 0x80 || cart.header.cgb_flag == 0xc0
-    }
-    if !use_cgb && cart.header.cgb_flag == 0xc0 {
-        return write_err("CGB-only cartridge cannot run in DMG mode\n")
-    }
-    let machine = if use_cgb {
-        gb.machine.boot_model(cart, true)?
-    } else {
-        gb.machine.boot(cart)?
-    } catch {
+    let machine = gb.machine.boot_for_model(cart, opts.model) catch {
         err => {
             let msg = gb.machine.error_text(err)
-            return write_err("$msg\n")
+            return write_err("$msg")
         }
     }
-    if opts.load_state != "" {
-        gb.save.read_state(mut machine, opts.load_state) catch {
+    let status = run_headless_session(mut opts, mut machine)
+    if opts.progressed && gb.cartridge.has_battery(machine.cart) {
+        gb.save.write_battery(gb.save.battery_path(opts.rom_path), machine.cart, false) catch {
             err => {
-                let msg = gb.save.error_text(err)
-                return write_err("$msg\n")
+                std.sys.Stdio.eprintln(gb.save.error_text(err))
+                if status == 0 {
+                    return 1
+                }
             }
         }
     }
-    let target = if opts.frames == 0 { 600 } else { opts.frames }
-    if opts.dump_audio != "" && !gb.machine.audio_capturing(machine) {
-        gb.machine.set_audio_capture(mut machine, true)
-    }
+    status
+}
+
+priv fn run_headless_session(mut opts: HeadlessOptions, mut machine: gb.machine.Machine) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let script = if opts.input_path == "" {
         []
     } else {
         gb.input.load_file(opts.input_path) catch {
             err => {
                 let msg = gb.input.error_text(err)
-                return write_err("$msg\n")
+                return write_err("$msg")
             }
         }
     }
+    if opts.load_state != "" {
+        gb.save.read_state(mut machine, opts.load_state) catch {
+            err => {
+                let msg = gb.save.error_text(err)
+                return write_err("$msg")
+            }
+        }
+        opts.progressed = true
+    }
+    if opts.dump_audio != "" && !gb.machine.audio_capturing(machine) {
+        gb.machine.set_audio_capture(mut machine, true)
+        let capture_bound: u64 = 48000 * 4 * 120
+        let estimate = opts.frames.saturating_mul(3_300).saturating_add(16_384)
+        let reserve = if estimate > capture_bound { capture_bound } else { estimate }
+        gb.machine.reserve_audio_capture(mut machine, reserve)
+    }
+    let target = machine.frames.saturating_add(opts.frames)
+    let start_cycles = machine.cycles
+    let budget = opts.frames.saturating_mul(70_224).saturating_mul(8).saturating_add(2_000_000)
     let rewind = gb.rewind.create(120)
+    gb.rewind.push(mut rewind, machine)
     let seen_frames = machine.frames
     gb.machine.set_buttons(mut machine, gb.input.buttons_at(script, machine.frames))
     while machine.frames < target {
+        opts.progressed = true
         gb.cpu.step(mut machine) catch {
             err => {
                 let msg = gb.machine.error_text(err)
-                return write_err("$msg\n")
+                return write_err("$msg")
             }
         }
         if machine.frames != seen_frames {
@@ -118,47 +156,47 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
             seen_frames = machine.frames
             gb.machine.set_buttons(mut machine, gb.input.buttons_at(script, machine.frames))
             if gb.rewind.len(rewind) > gb.rewind.capacity(rewind) {
-                return write_err("rewind buffer exceeded its bound\n")
+                return write_err("rewind buffer exceeded its bound")
             }
         }
-        if machine.cycles > target * 70224 * 8 + 2000000 {
-            return write_err("emulation exceeded cycle budget\n")
+        if machine.cycles.saturating_sub(start_cycles) > budget {
+            return write_err("emulation exceeded cycle budget")
         }
         if gb.machine.audio_capturing(machine) && gb.machine.audio_len(machine) > 48000 * 4 * 120 {
-            return write_err("audio capture exceeded its bound\n")
+            return write_err("audio capture exceeded its bound")
         }
     }
     if opts.rewind_back > 0 {
         if opts.rewind_back >= gb.rewind.len(rewind) {
-            return write_err("rewind is past the buffered frames\n")
+            return write_err("rewind is past the buffered frames")
         }
         gb.rewind.restore(rewind, mut machine, opts.rewind_back) catch {
             err => {
                 let msg = gb.rewind.error_text(err)
-                return write_err("$msg\n")
+                return write_err("$msg")
             }
         }
     }
     if opts.dump_fb != "" {
         std.sys.Fs.write(opts.dump_fb, gb.machine.framebuffer(machine)) catch {
-            std.sys.IoError { .. } => return write_err("failed to write framebuffer\n")
+            std.sys.IoError { .. } => return write_err("failed to write framebuffer")
         }
     }
     if opts.dump_json != "" {
         std.sys.write_text(opts.dump_json, gb.machine.json_state(machine)) catch {
-            std.sys.IoError { .. } => return write_err("failed to write json\n")
+            std.sys.IoError { .. } => return write_err("failed to write json")
         }
     }
     if opts.dump_audio != "" {
         std.sys.Fs.write(opts.dump_audio, gb.machine.audio_bytes(machine)) catch {
-            std.sys.IoError { .. } => return write_err("failed to write audio\n")
+            std.sys.IoError { .. } => return write_err("failed to write audio")
         }
     }
     if opts.save_state != "" {
         gb.save.write_state(opts.save_state, machine) catch {
             err => {
                 let msg = gb.save.error_text(err)
-                return write_err("$msg\n")
+                return write_err("$msg")
             }
         }
     }
@@ -174,6 +212,8 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         probe.push_u64(gb.rewind.capacity(rewind))
         probe.push(",\"audio_len\":")
         probe.push_u64(gb.machine.audio_len(machine))
+        probe.push(",\"audio_cap\":")
+        probe.push_u64(gb.machine.audio_capacity(machine))
         probe.push(",\"audio_live\":")
         probe.push_u64(gb.machine.audio_live_len(machine))
         probe.push(",\"audio_live_bound\":")
@@ -182,33 +222,141 @@ priv fn run_headless(opts: HeadlessOpts) -> u8 needs { std.sys.Stdio, std.sys.Fs
         probe.push_u64(gb.machine.buttons(machine).to_u64())
         probe.push("}\n")
         std.sys.write_text(opts.probe_path, probe) catch {
-            std.sys.IoError { .. } => return write_err("failed to write probe\n")
-        }
-    }
-    if gb.cartridge.has_battery(machine.cart) {
-        gb.save.write_battery(gb.save.battery_path(opts.rom_path), machine.cart, false) catch {
-            err => {
-                let msg = gb.save.error_text(err)
-                return write_err("$msg\n")
-            }
+            std.sys.IoError { .. } => return write_err("failed to write probe")
         }
     }
     0
 }
 
-priv fn parse_i32_arg(text: str) -> i32 {
-    (std.num.parse_u64(text) ?? 0).to_i32()
+priv fn parse_headless_args(args: Vec<str>) -> HeadlessOptions fails { ArgError } {
+    let frames: u64 = 600
+    let dump_fb = ""
+    let dump_json = ""
+    let dump_audio = ""
+    let load_state = ""
+    let save_state = ""
+    let rewind_back: u64 = 0
+    let input_path = ""
+    let probe_path = ""
+    let model: gb.machine.Model = .Auto
+    let rom = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "" {
+            fail arg_error("empty argument")
+        }
+        if arg == "--frames" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --frames value")
+            }
+            frames = parse_u64_arg("--frames", args[i].clone())?
+        } else if arg == "--dump-fb" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --dump-fb value")
+            }
+            dump_fb = args[i].clone()
+        } else if arg == "--dump-json" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --dump-json value")
+            }
+            dump_json = args[i].clone()
+        } else if arg == "--dump-audio" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --dump-audio value")
+            }
+            dump_audio = args[i].clone()
+        } else if arg == "--load-state" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --load-state value")
+            }
+            load_state = args[i].clone()
+        } else if arg == "--save-state" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --save-state value")
+            }
+            save_state = args[i].clone()
+        } else if arg == "--rewind" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --rewind value")
+            }
+            rewind_back = parse_u64_arg("--rewind", args[i].clone())?
+        } else if arg == "--model" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --model value")
+            }
+            if args[i] == "" {
+                fail arg_error("missing --model value")
+            }
+            let parsed = gb.machine.parse_model(args[i].clone())
+            if parsed is .Some(m) {
+                model = m
+            } else {
+                fail arg_error("unknown model: ${args[i]}")
+            }
+        } else if arg == "--input" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --input value")
+            }
+            input_path = args[i].clone()
+        } else if arg == "--probe" {
+            i += 1
+            if i >= args.len() {
+                fail arg_error("missing --probe value")
+            }
+            probe_path = args[i].clone()
+        } else if arg.starts_with("-") {
+            fail arg_error("unknown option: $arg")
+        } else if rom != "" {
+            fail arg_error("unexpected argument: $arg")
+        } else {
+            rom = arg
+        }
+        i += 1
+    }
+    if rom == "" {
+        fail arg_error("missing ROM path")
+    }
+    if frames == 0 {
+        fail arg_error("--frames must be at least 1")
+    }
+    if frames > MAX_FRAMES {
+        fail arg_error("--frames is too large")
+    }
+    HeadlessOptions {
+        rom_path: rom,
+        model,
+        frames,
+        dump_fb,
+        dump_json,
+        dump_audio,
+        load_state,
+        save_state,
+        rewind_back,
+        input_path,
+        probe_path,
+        progressed: false
+    }
 }
 
-priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.sdl.Sys } {
+priv fn parse_desktop_args(args: Vec<str>) -> gb.frontend.Options fails { ArgError } {
     let rom = ""
-    let model = ""
+    let model: gb.machine.Model = .Auto
     let frames: u64 = 0
     let dump_fb = ""
     let dump_json = ""
     let dump_present = ""
     let controls_path = ""
-    let scale = "integer"
+    let scale: gb.frontend.ScaleMode = .Integer
     let fullscreen = false
     let resize_w: i32 = 0
     let resize_h: i32 = 0
@@ -227,47 +375,59 @@ priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.
         if arg == "--model" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --model value\n")
+                fail arg_error("missing --model value")
             }
-            model = args[i].clone()
+            if args[i] == "" {
+                fail arg_error("missing --model value")
+            }
+            let parsed = gb.machine.parse_model(args[i].clone())
+            if parsed is .Some(m) {
+                model = m
+            } else {
+                fail arg_error("unknown model: ${args[i]}")
+            }
         } else if arg == "--frames" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --frames value\n")
+                fail arg_error("missing --frames value")
             }
-            frames = parse_u64_arg(args[i].clone())
+            frames = parse_u64_arg("--frames", args[i].clone())?
         } else if arg == "--dump-fb" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --dump-fb value\n")
+                fail arg_error("missing --dump-fb value")
             }
             dump_fb = args[i].clone()
         } else if arg == "--dump-json" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --dump-json value\n")
+                fail arg_error("missing --dump-json value")
             }
             dump_json = args[i].clone()
         } else if arg == "--dump-present" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --dump-present value\n")
+                fail arg_error("missing --dump-present value")
             }
             dump_present = args[i].clone()
         } else if arg == "--controls" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --controls value\n")
+                fail arg_error("missing --controls value")
             }
             controls_path = args[i].clone()
         } else if arg == "--scale" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --scale value\n")
+                fail arg_error("missing --scale value")
             }
-            scale = args[i].clone()
-            if scale != "integer" && scale != "aspect" {
-                return write_err("unknown scale mode: $scale\n")
+            let scale_arg = args[i].clone()
+            if scale_arg == "integer" {
+                scale = .Integer
+            } else if scale_arg == "aspect" {
+                scale = .Aspect
+            } else {
+                fail arg_error("unknown scale mode: $scale_arg")
             }
         } else if arg == "--fullscreen" {
             fullscreen = true
@@ -276,19 +436,22 @@ priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.
         } else if arg == "--resize" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --resize value\n")
+                fail arg_error("missing --resize value")
             }
             let spec = args[i].clone()
             let parts = spec.split("x")
             if parts.len() != 2 {
-                return write_err("resize must be WIDTHxHEIGHT\n")
+                fail arg_error("resize must be WIDTHxHEIGHT")
             }
-            resize_w = parse_i32_arg(parts[0].clone())
-            resize_h = parse_i32_arg(parts[1].clone())
+            resize_w = parse_i32_arg("--resize", parts[0].clone())?
+            resize_h = parse_i32_arg("--resize", parts[1].clone())?
+            if resize_w <= 0 || resize_h <= 0 || resize_w > 16384 || resize_h > 16384 {
+                fail arg_error("resize must be positive WIDTHxHEIGHT up to 16384x16384")
+            }
         } else if arg == "--drop" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --drop value\n")
+                fail arg_error("missing --drop value")
             }
             drop_path = args[i].clone()
         } else if arg == "--open-dialog" {
@@ -296,47 +459,55 @@ priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.
         } else if arg == "--dialog-file" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --dialog-file value\n")
+                fail arg_error("missing --dialog-file value")
             }
             dialog_file = args[i].clone()
             open_dialog = true
         } else if arg == "--press-key" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --press-key value\n")
+                fail arg_error("missing --press-key value")
             }
-            press_key = parse_i32_arg(args[i].clone())
+            press_key = parse_i32_arg("--press-key", args[i].clone())?
+            if press_key < 0 || press_key >= 512 {
+                fail arg_error("--press-key must be a scancode in 0..511")
+            }
         } else if arg == "--virtual-gamepad" {
             virtual_gamepad = true
         } else if arg == "--pad-button" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --pad-button value\n")
+                fail arg_error("missing --pad-button value")
             }
-            pad_button = parse_i32_arg(args[i].clone())
+            pad_button = parse_i32_arg("--pad-button", args[i].clone())?
+            if pad_button < 0 || pad_button >= 26 {
+                fail arg_error("--pad-button must be in 0..25")
+            }
             virtual_gamepad = true
         } else if arg == "--stall-audio" {
             stall_audio = true
         } else if arg == "--probe" {
             i += 1
             if i >= args.len() {
-                return write_err("missing --probe value\n")
+                fail arg_error("missing --probe value")
             }
             probe_path = args[i].clone()
         } else if arg.starts_with("-") {
-            return write_err("unknown option: $arg\n")
+            fail arg_error("unknown option: $arg")
+        } else if rom != "" {
+            fail arg_error("unexpected argument: $arg")
         } else {
             rom = arg
         }
         i += 1
     }
     if rom == "" {
-        return write_err("missing ROM path\n")
+        fail arg_error("missing ROM path")
     }
-    if model != "" && model != "dmg" && model != "cgb" {
-        return write_err("unknown model: $model\n")
+    if frames > MAX_FRAMES {
+        fail arg_error("--frames is too large")
     }
-    gb.frontend.run(gb.frontend.Options {
+    gb.frontend.Options {
         rom_path: rom,
         model,
         frames,
@@ -357,10 +528,21 @@ priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.
         stall_audio,
         probe_path,
         leave_fullscreen
-    }) catch {
+    }
+}
+
+priv fn usage_text() -> str {
+    "usage: gb --version | gb --help | gb --mcp | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] [--input PATH] [--probe PATH] <rom>\n       gb [--model dmg|cgb] [--scale integer|aspect] [--fullscreen] [--controls PATH] <rom>"
+}
+
+priv fn run_desktop(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, gb.sdl.Sys } {
+    let opts = parse_desktop_args(args) catch {
+        err => return usage_err(err.message)
+    }
+    gb.frontend.run(opts) catch {
         err => {
             let msg = gb.frontend.error_text(err)
-            return write_err("$msg\n")
+            return write_err("$msg")
         }
     }
     0
@@ -371,114 +553,29 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     provide { gb.sdl.Sys } {
     let args = std.os.args()
     if args.len() == 0 {
-        return write_err("usage: gb --version | gb --mcp | gb --headless [--frames N] [--model dmg|cgb] [--dump-fb PATH] [--dump-json PATH] [--dump-audio PATH] [--load-state PATH] [--save-state PATH] [--rewind N] [--input PATH] [--probe PATH] <rom>\n")
+        return usage_err(usage_text())
     }
     let first = args[0].clone()
-    if first == "--version" {
-        return write_out(version_text())
-    }
-    if first == "--mcp" {
+    if first == "--version" || first == "--help" || first == "-h" || first == "--mcp" {
+        if args.len() != 1 {
+            return usage_err(usage_text())
+        }
+        if first == "--version" {
+            return write_out(version_text())
+        }
+        if first == "--help" || first == "-h" {
+            let usage = usage_text()
+            let text = "$usage\n"
+            return write_out(text)
+        }
         let status = gb.mcp.run()
         return status
     }
     if first == "--headless" {
-        let frames: u64 = 600
-        let dump_fb = ""
-        let dump_json = ""
-        let dump_audio = ""
-        let load_state = ""
-        let save_state = ""
-        let rewind_back: u64 = 0
-        let input_path = ""
-        let probe_path = ""
-        let model = ""
-        let rom = ""
-        let i: u64 = 1
-        while i < args.len() {
-            let arg = args[i].clone()
-            if arg == "--frames" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --frames value\n")
-                }
-                frames = parse_u64_arg(args[i].clone())
-            } else if arg == "--dump-fb" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --dump-fb value\n")
-                }
-                dump_fb = args[i].clone()
-            } else if arg == "--dump-json" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --dump-json value\n")
-                }
-                dump_json = args[i].clone()
-            } else if arg == "--dump-audio" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --dump-audio value\n")
-                }
-                dump_audio = args[i].clone()
-            } else if arg == "--load-state" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --load-state value\n")
-                }
-                load_state = args[i].clone()
-            } else if arg == "--save-state" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --save-state value\n")
-                }
-                save_state = args[i].clone()
-            } else if arg == "--rewind" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --rewind value\n")
-                }
-                rewind_back = parse_u64_arg(args[i].clone())
-            } else if arg == "--model" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --model value\n")
-                }
-                model = args[i].clone()
-            } else if arg == "--input" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --input value\n")
-                }
-                input_path = args[i].clone()
-            } else if arg == "--probe" {
-                i += 1
-                if i >= args.len() {
-                    return write_err("missing --probe value\n")
-                }
-                probe_path = args[i].clone()
-            } else if arg.starts_with("-") {
-                return write_err("unknown option: $arg\n")
-            } else {
-                rom = arg
-            }
-            i += 1
+        let opts = parse_headless_args(args) catch {
+            err => return usage_err(err.message)
         }
-        if rom == "" {
-            return write_err("missing ROM path\n")
-        }
-        return run_headless(HeadlessOpts {
-            rom_path: rom,
-            model,
-            frames,
-            dump_fb,
-            dump_json,
-            dump_audio,
-            load_state,
-            save_state,
-            rewind_back,
-            input_path,
-            probe_path
-        })
+        return run_headless(mut opts)
     }
     run_desktop(args)
     }

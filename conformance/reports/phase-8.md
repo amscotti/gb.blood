@@ -10,8 +10,8 @@ and are not treated as passes. CGB mode targets revision E, matching
 the SameBoy oracle. `boot_div-cgb0` stays excluded.
 
 - Cases: 203
-- Passing: 199
-- Failing: 4
+- Passing: 201
+- Failing: 2
 - Phase 2 required: 86/86
 - Phase 3 required: 99/99
 - Phase 4 required: 112/112
@@ -20,16 +20,16 @@ the SameBoy oracle. `boot_div-cgb0` stays excluded.
 - Phase 7 required: 199/199
 - Phase 8 required: 199/199
 - Known oracle exceptions (reported separately): samesuite/apu/channel_1/channel_1_sweep_restart_2 (fail: 3729 differing pixels), samesuite/apu/channel_4/channel_4_freq_change (fail: 1053 differing pixels)
-- Audio: rms 209.720 / 400.000, max_abs 10008 / 14000
+- Audio: rms 209.720 / 250.000, max_abs 10008 / 11000
 - Save/load round-trip: frames and audio match an uninterrupted run
 - Unknown `.bgb` version: rejected
 - Rewind: restored the earlier frame from the ring buffer
 - SDL3 desktop: window, fullscreen, both scaling modes, drop, Open dialog, keyboard, gamepad, controls.json, bounded audio
-- MCP: load, reset, step, input, memory read, screenshot, audio capture, save-state
+- MCP: load, reset, step, input, memory read, screenshot, audio capture, save-state, rewind
 - MCP acid2: dmg-acid2 and cgb-acid2 match the reference images
 - Determinism: identical framebuffers and audio across repeated headless runs
-- Memory: RSS growth 0 KiB after warmup; rewind 120/120
-- Audio memory: RSS growth 5648 KiB after warmup; capture 7715036 bytes; rewind 120/120
+- Memory: RSS growth 1600 KiB after warmup; rewind 120/120
+- Audio memory: RSS growth 13696 KiB after warmup; capture 7715036 bytes; rewind 120/120
 
 | Case | Suite | Tier | Model | Protocol | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -40,8 +40,8 @@ the SameBoy oracle. `boot_div-cgb0` stays excluded.
 | `blargg/instr_timing` | blargg | cpu | dmg | oracle-framebuffer | pass |
 | `blargg/mem_timing` | blargg | cpu | dmg | oracle-framebuffer | pass |
 | `blargg/halt_bug` | blargg | cpu | dmg | oracle-framebuffer | pass |
-| `blargg/oam_bug` | blargg | cpu | dmg | oracle-framebuffer | fail |
-| `blargg/interrupt_time` | blargg | cpu | dmg | oracle-framebuffer | fail |
+| `blargg/oam_bug` | blargg | cpu | dmg | oracle-framebuffer | pass |
+| `blargg/interrupt_time` | blargg | cpu | cgb | oracle-framebuffer | pass |
 | `blargg/dmg_sound` | blargg | apu | dmg | oracle-framebuffer | pass |
 | `blargg/cgb_sound` | blargg | apu | cgb | oracle-framebuffer | pass |
 | `blargg/dmg_sound/01-registers` | blargg | apu | dmg | oracle-framebuffer | pass |

@@ -23,6 +23,7 @@ pub struct Map {
 @derive(Eq, Show)
 pub enum Error {
     BadJson,
+    Io,
     UnknownKey { name: str },
     UnknownPad { name: str }
 }
@@ -30,6 +31,7 @@ pub enum Error {
 pub fn error_text(err: Error) -> str {
     match err {
         .BadJson => "controls.json is malformed",
+        .Io => "controls.json could not be read",
         .UnknownKey { name } => "unknown keyboard mapping: $name",
         .UnknownPad { name } => "unknown gamepad mapping: $name"
     }
@@ -117,8 +119,37 @@ priv fn apply_pad(mut m: Map, field: str, name: str) -> () fails { Error } {
     else if field == "start" { m.pad_start = code }
 }
 
-priv fn read_group(cur: std.json.Cursor, mut m: Map, pad: bool) -> () fails { Error } {
+priv fn validate_keys(mut cur: std.json.Cursor, allowed: [str]) -> () fails { Error } {
+    let seen: Vec<str> = []
+    loop {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => fail .BadJson
+        }
+        if next is .None {
+            break
+        }
+        if next is .Some(field) {
+            let key = field.key_str() catch {
+                std.json.Bad { .. } => fail .BadJson
+            }
+            let known = false
+            for want in allowed {
+                if want == key {
+                    known = true
+                }
+            }
+            if !known || seen.contains(key) {
+                fail .BadJson
+            }
+            seen.push(key.clone())
+        }
+    }
+}
+
+priv fn read_group(mut cur: std.json.Cursor, mut m: Map, pad: bool) -> () fails { Error } {
     let fields = ["right", "left", "up", "down", "a", "b", "select", "start"]
+    let validate_cur = cur
+    validate_keys(mut validate_cur, fields)?
     for field in fields {
         let found = cur.opt_str(field) catch {
             std.json.Bad { .. } => fail .BadJson
@@ -136,45 +167,69 @@ priv fn read_group(cur: std.json.Cursor, mut m: Map, pad: bool) -> () fails { Er
 /// Parse `controls.json`. Missing keys keep the default mapping.
 pub fn parse(text: str) -> Map fails { Error } {
     let m = defaults()
+    let check = std.json.Cursor.new(std.bytes.of_str(text))
+    let first = check.next_doc() catch {
+        std.json.Bad { .. } => fail .BadJson
+    }
+    if first is .None {
+        fail .BadJson
+    }
+    let extra = check.next_doc() catch {
+        std.json.Bad { .. } => fail .BadJson
+    }
+    if extra is .Some(_) {
+        fail .BadJson
+    }
     let cur = std.json.Cursor.new(std.bytes.of_str(text))
+    let validate_cur = cur
+    validate_keys(mut validate_cur, ["keyboard", "gamepad"])?
     let keyboard = cur.opt_field("keyboard") catch {
         std.json.Bad { .. } => fail .BadJson
     }
     if keyboard is .Some(group) {
-        read_group(group, mut m, false)?
+        let group_cur = group
+        read_group(mut group_cur, mut m, false)?
     }
     let gamepad = cur.opt_field("gamepad") catch {
         std.json.Bad { .. } => fail .BadJson
     }
     if gamepad is .Some(group) {
-        read_group(group, mut m, true)?
+        let group_cur = group
+        read_group(mut group_cur, mut m, true)?
     }
     m
 }
 
+priv fn read_controls(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let st = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+    if st.len > 1_048_576 {
+        fail .Io
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail .Io,
+        std.Malformed => fail .BadJson
+    }
+}
+
 pub fn load_file(path: str) -> Map needs { std.sys.Fs } fails { Error } {
     let present = std.sys.Fs.exists(path) catch {
-        std.sys.IoError { .. } => return defaults()
+        std.sys.IoError { .. } => fail .Io
     }
     if !present {
         return defaults()
     }
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => fail .BadJson,
-        std.Malformed => fail .BadJson
-    }
-    parse(text)?
+    parse(read_controls(path)?)?
 }
 
-pub fn buttons_from_keys(map: Map, key_down: fn(i32) -> bool) -> u8 {
-    let buttons: u8 = 0
-    if key_down(map.right) { buttons = buttons | 0x01 }
-    if key_down(map.left) { buttons = buttons | 0x02 }
-    if key_down(map.up) { buttons = buttons | 0x04 }
-    if key_down(map.down) { buttons = buttons | 0x08 }
-    if key_down(map.a) { buttons = buttons | 0x10 }
-    if key_down(map.b) { buttons = buttons | 0x20 }
-    if key_down(map.select) { buttons = buttons | 0x40 }
-    if key_down(map.start) { buttons = buttons | 0x80 }
-    buttons
+/// Load an explicitly requested controls file; a missing file is an error.
+pub fn load_explicit_file(path: str) -> Map needs { std.sys.Fs } fails { Error } {
+    let present = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => fail .Io
+    }
+    if !present {
+        fail .Io
+    }
+    parse(read_controls(path)?)?
 }

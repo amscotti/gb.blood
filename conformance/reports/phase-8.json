@@ -2,8 +2,8 @@
   "phase": 8,
   "engine": "gb",
   "cases": 203,
-  "passing": 199,
-  "failing": 4,
+  "passing": 201,
+  "failing": 2,
   "phase2_required": 86,
   "phase2_passing": 86,
   "phase3_required": 99,
@@ -41,15 +41,16 @@
     "samples": 828502,
     "oracle_skip_samples": 134774,
     "rms": 209.72008659292467,
-    "rms_max": 400.0,
+    "rms_max": 250.0,
     "max_abs": 10008,
-    "max_abs_limit": 14000,
+    "max_abs_limit": 11000,
     "gb_silent": false,
     "oracle_silent": false,
     "ok": true
   },
   "roundtrip": {
     "save_state_roundtrip": true,
+    "state_observable": true,
     "audio_roundtrip": true,
     "unknown_version_rejected": true,
     "rewind_restored_earlier_frame": true,
@@ -118,11 +119,13 @@
       "screenshot",
       "audio_capture",
       "save_state",
-      "load_state"
+      "load_state",
+      "rewind"
     ],
     "memory_roundtrip": true,
     "state_roundtrip": true,
-    "audio_wav": true
+    "audio_wav": true,
+    "rewind": true
   },
   "determinism": {
     "framebuffer_bytes": 69120,
@@ -130,18 +133,18 @@
     "identical": true
   },
   "memory": {
-    "samples": 126,
-    "rss_warmup_kb": 13792,
-    "rss_peak_kb": 13792,
-    "rss_growth_kb": 0,
+    "samples": 183,
+    "rss_warmup_kb": 27776,
+    "rss_peak_kb": 29376,
+    "rss_growth_kb": 1600,
     "rewind_len": 120,
     "rewind_cap": 120,
     "audio_live": 0,
     "audio_live_bound": 48000,
-    "audio_samples": 121,
-    "audio_rss_warmup_kb": 16192,
-    "audio_rss_peak_kb": 21840,
-    "audio_rss_growth_kb": 5648,
+    "audio_samples": 220,
+    "audio_rss_warmup_kb": 30144,
+    "audio_rss_peak_kb": 43840,
+    "audio_rss_growth_kb": 13696,
     "audio_len": 7715036,
     "audio_rewind_len": 120,
     "audio_rewind_cap": 120
@@ -245,24 +248,24 @@
       "model": "dmg",
       "protocol": "oracle-framebuffer",
       "checkpoint": 3600,
-      "status": "fail",
+      "status": "pass",
       "gb_exit": 0,
       "oracle_exception": false,
       "required": false,
-      "detail": "2271 differing pixels"
+      "detail": "oracle framebuffer match"
     },
     {
       "id": "blargg/interrupt_time",
       "suite": "blargg",
       "tier": "cpu",
-      "model": "dmg",
+      "model": "cgb",
       "protocol": "oracle-framebuffer",
       "checkpoint": 600,
-      "status": "fail",
-      "gb_exit": 1,
+      "status": "pass",
+      "gb_exit": 0,
       "oracle_exception": false,
       "required": false,
-      "detail": "CGB-only cartridge cannot run in DMG mode"
+      "detail": "oracle framebuffer match"
     },
     {
       "id": "blargg/dmg_sound",

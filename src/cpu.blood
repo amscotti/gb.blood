@@ -19,16 +19,16 @@ priv fn cflag(f: u8) -> bool {
 priv fn pack_f(z: bool, n: bool, h: bool, c: bool) -> u8 {
     let f: u8 = 0
     if z {
-        f = f | 0x80
+        f |= 0x80
     }
     if n {
-        f = f | 0x40
+        f |= 0x40
     }
     if h {
-        f = f | 0x20
+        f |= 0x20
     }
     if c {
-        f = f | 0x10
+        f |= 0x10
     }
     f
 }
@@ -117,15 +117,6 @@ priv fn fetch16(mut m: gb.machine.Machine) -> u16 {
     (hi.to_u16() << 8) | lo.to_u16()
 }
 
-priv fn cond(m: gb.machine.Machine, cc: u8) -> bool {
-    match cc {
-        0 => !zflag(m.f),
-        1 => zflag(m.f),
-        2 => !cflag(m.f),
-        _ => cflag(m.f)
-    }
-}
-
 priv fn add8(mut m: gb.machine.Machine, v: u8, carry: bool) {
     let c: u8 = if carry && cflag(m.f) { 1 } else { 0 }
     let a = m.a
@@ -200,17 +191,30 @@ priv fn add_sp_e(mut m: gb.machine.Machine, e: u8) -> u16 {
     result
 }
 
-priv fn jr(mut m: gb.machine.Machine, e: u8) {
-    internal(mut m)
+priv fn jr_target(m: gb.machine.Machine, e: u8) -> u16 {
     let off = e.to_i8().to_i16()
     if off >= 0 {
-        m.pc = m.pc.wrapping_add(off.to_u16())
+        m.pc.wrapping_add(off.to_u16())
     } else {
-        m.pc = m.pc.wrapping_sub((-off).to_u16())
+        m.pc.wrapping_sub((-off).to_u16())
     }
 }
 
+priv fn jr(mut m: gb.machine.Machine, e: u8) {
+    gb.machine.trigger_oam_bug(mut m, m.pc)
+    internal(mut m)
+    m.pc = jr_target(m, e)
+}
+
+priv fn jr_cc(mut m: gb.machine.Machine, e: u8) {
+    let target = jr_target(m, e)
+    gb.machine.trigger_oam_bug(mut m, target)
+    internal(mut m)
+    m.pc = target
+}
+
 priv fn push16(mut m: gb.machine.Machine, v: u16) {
+    gb.machine.trigger_oam_bug(mut m, m.sp)
     internal(mut m)
     m.sp = m.sp.wrapping_sub(1)
     mem_write(mut m, m.sp, (v >> 8).to_u8())
@@ -364,12 +368,16 @@ priv fn daa(mut m: gb.machine.Machine) {
 }
 
 priv fn illegal(m: gb.machine.Machine, opcode: u8) -> gb.machine.Error {
-    gb.machine.Error.IllegalOpcode { pc: m.pc.wrapping_sub(1), opcode }
+    .IllegalOpcode { pc: m.pc.wrapping_sub(1), opcode }
 }
 
 priv fn dispatch_irq(mut m: gb.machine.Machine) {
     gb.machine.wake_halt(mut m)
+    let call_pc = m.pc.wrapping_add(1)
     let _ = mem_read(mut m, m.pc)
+    gb.machine.trigger_oam_bug(mut m, call_pc)
+    gb.machine.trigger_oam_bug(mut m, m.sp)
+    internal(mut m)
     internal(mut m)
     m.sp = m.sp.wrapping_sub(1)
     mem_write(mut m, m.sp, (m.pc >> 8).to_u8())
@@ -379,10 +387,9 @@ priv fn dispatch_irq(mut m: gb.machine.Machine) {
     let if_sample = if low_writes_if {
         let old_if = gb.machine.if_reg(m)
         gb.machine.write(mut m, m.sp, m.pc.to_u8())
-        gb.machine.tick4(mut m)
         old_if
     } else {
-        mem_write(mut m, m.sp, m.pc.to_u8())
+        gb.machine.write(mut m, m.sp, m.pc.to_u8())
         gb.machine.if_reg(m)
     }
     let pending = ie_sample & if_sample & 0x1f
@@ -425,6 +432,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         0x01 => set_bc(mut m, fetch16(mut m)),
         0x02 => mem_write(mut m, bc(m), m.a),
         0x03 => {
+            gb.machine.trigger_oam_bug(mut m, bc(m))
             internal(mut m)
             set_bc(mut m, bc(m).wrapping_add(1))
         },
@@ -447,6 +455,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         },
         0x0a => m.a = mem_read(mut m, bc(m)),
         0x0b => {
+            gb.machine.trigger_oam_bug(mut m, bc(m))
             internal(mut m)
             set_bc(mut m, bc(m).wrapping_sub(1))
         },
@@ -459,14 +468,32 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             m.f = pack_f(false, false, false, c)
         },
         0x10 => {
-            let _ = fetch8(mut m)
-            if !gb.machine.try_speed_switch(mut m) {
+            let pending = gb.machine.pending(m)
+            let joyp_exit = gb.machine.stop_wake(m)
+            let armed = gb.machine.speed_switch_armed(m)
+            if !joyp_exit {
+                gb.machine.stop_entry(mut m)
+            }
+            if pending == 0 {
+                let _ = fetch8(mut m)
+            }
+            if joyp_exit {
+                if pending == 0 {
+                    gb.machine.begin_joyp_exit_halt(mut m)
+                }
+            } else if armed {
+                let _ = gb.machine.try_speed_switch(mut m)
+                if pending == 0 {
+                    gb.machine.begin_speed_switch_halt(mut m)
+                }
+            } else {
                 m.stopped = true
             }
         },
         0x11 => set_de(mut m, fetch16(mut m)),
         0x12 => mem_write(mut m, de(m), m.a),
         0x13 => {
+            gb.machine.trigger_oam_bug(mut m, de(m))
             internal(mut m)
             set_de(mut m, de(m).wrapping_add(1))
         },
@@ -485,6 +512,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         },
         0x1a => m.a = mem_read(mut m, de(m)),
         0x1b => {
+            gb.machine.trigger_oam_bug(mut m, de(m))
             internal(mut m)
             set_de(mut m, de(m).wrapping_sub(1))
         },
@@ -499,7 +527,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         0x20 => {
             let e = fetch8(mut m)
             if !zflag(m.f) {
-                jr(mut m, e)
+                jr_cc(mut m, e)
             }
         },
         0x21 => set_hl(mut m, fetch16(mut m)),
@@ -508,6 +536,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             set_hl(mut m, hl(m).wrapping_add(1))
         },
         0x23 => {
+            gb.machine.trigger_oam_bug(mut m, hl(m))
             internal(mut m)
             set_hl(mut m, hl(m).wrapping_add(1))
         },
@@ -518,7 +547,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         0x28 => {
             let e = fetch8(mut m)
             if zflag(m.f) {
-                jr(mut m, e)
+                jr_cc(mut m, e)
             }
         },
         0x29 => {
@@ -530,6 +559,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             set_hl(mut m, hl(m).wrapping_add(1))
         },
         0x2b => {
+            gb.machine.trigger_oam_bug(mut m, hl(m))
             internal(mut m)
             set_hl(mut m, hl(m).wrapping_sub(1))
         },
@@ -543,7 +573,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         0x30 => {
             let e = fetch8(mut m)
             if !cflag(m.f) {
-                jr(mut m, e)
+                jr_cc(mut m, e)
             }
         },
         0x31 => m.sp = fetch16(mut m),
@@ -552,6 +582,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             set_hl(mut m, hl(m).wrapping_sub(1))
         },
         0x33 => {
+            gb.machine.trigger_oam_bug(mut m, m.sp)
             internal(mut m)
             m.sp = m.sp.wrapping_add(1)
         },
@@ -570,7 +601,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
         0x38 => {
             let e = fetch8(mut m)
             if cflag(m.f) {
-                jr(mut m, e)
+                jr_cc(mut m, e)
             }
         },
         0x39 => {
@@ -582,6 +613,7 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             set_hl(mut m, hl(m).wrapping_sub(1))
         },
         0x3b => {
+            gb.machine.trigger_oam_bug(mut m, m.sp)
             internal(mut m)
             m.sp = m.sp.wrapping_sub(1)
         },
@@ -768,8 +800,10 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
             set_hl(mut m, add_sp_e(mut m, e))
         },
         0xf9 => {
+            let value = hl(m)
+            gb.machine.trigger_oam_bug(mut m, value)
             internal(mut m)
-            m.sp = hl(m)
+            m.sp = value
         },
         0xfa => {
             let addr = fetch16(mut m)
@@ -798,10 +832,28 @@ priv fn exec(mut m: gb.machine.Machine, opcode: u8) -> () fails { gb.machine.Err
 
 /// Execute one instruction, interrupt dispatch, or halted cycle.
 pub fn step(mut m: gb.machine.Machine) -> () fails { gb.machine.Error } {
+    if m.stall_cycles > 0 {
+        let cycles = m.stall_cycles
+        m.stall_cycles = 0
+        for _ in 0..cycles.to_u64() {
+            gb.machine.tick(mut m)
+        }
+    }
+    if m.stop_pause > 0 {
+        let cycles = m.stop_pause
+        m.stop_pause = 0
+        for _ in 0..cycles.to_u64() {
+            gb.machine.tick(mut m)
+        }
+        gb.machine.wake_halt(mut m)
+    }
     gb.machine.apply_ime_delay(mut m)
     if m.stopped {
-        gb.machine.tick4(mut m)
-        return
+        if !gb.machine.stop_wake(m) {
+            gb.machine.tick4(mut m)
+            return
+        }
+        m.stopped = false
     }
     if m.halted {
         let just = gb.machine.take_just_halted(mut m)

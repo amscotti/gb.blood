@@ -5,8 +5,9 @@ on:
   pull_request:
 
 jobs:
-  phase0:
+  linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install host tools
@@ -16,9 +17,33 @@ jobs:
       - name: lint
         run: ./dev lint
       - name: format
-        run: ./dev format
+        run: ./dev format && git diff --exit-code
       - name: test
         run: ./dev test
+      - name: build
+        run: ./dev build
+      - name: oracle
+        run: ./dev oracle
+      - name: conform
+        run: ./dev conform
+      - name: oracle self-compare
+        run: ./dev conform --engine oracle
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: check
+        run: ./dev check
+      - name: lint
+        run: ./dev lint
+      - name: format
+        run: ./dev format && git diff --exit-code
+      - name: test
+        run: ./dev test
+      - name: build
+        run: ./dev build
       - name: oracle
         run: ./dev oracle
       - name: conform

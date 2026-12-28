@@ -8,6 +8,7 @@ pub fn header_len() -> u64 {
 const ROM_BANK: u64 = 0x4000
 const RAM_BANK: u64 = 0x2000
 const MBC2_RAM_LEN: u64 = 512
+const RTC_TICK_UNITS: u32 = 8_388_608
 
 @derive(Copy, Eq, Show)
 pub enum Error {
@@ -50,6 +51,7 @@ pub struct Rtc {
 pub struct Cartridge {
     pub header: Header,
     pub kind: Kind,
+    pub rom_crc: u32,
     rom: Vec<u8>,
     ram: Vec<u8>,
     ram_enabled: bool,
@@ -59,7 +61,8 @@ pub struct Cartridge {
     rtc: Rtc,
     rtc_latched: Rtc,
     rtc_latch_armed: bool,
-    rtc_mapped: bool
+    rtc_mapped: bool,
+    rtc_subcycles: u32
 }
 
 priv fn byte_at(rom: Vec<u8>, at: u64) -> u8 fails { Error } {
@@ -87,9 +90,7 @@ priv fn title_from(rom: Vec<u8>, cgb_flag: u8) -> str fails { Error } {
         }
         title.push_byte(b)
     }
-    title.to_str() catch {
-        std.Malformed { .. } => fail .BadTitle
-    }
+    std.text.from_utf8_lossy(title.view_of())
 }
 
 /// Parse the cartridge header from an in-memory image.
@@ -187,12 +188,13 @@ priv fn zero_rtc() -> Rtc {
 }
 
 priv fn ram_len_for(kind: Kind, header: Header) -> u64 fails { Error } {
+    let ram_bytes = ram_bytes_for(header.ram_size)?
     match kind {
         .Mbc2 => MBC2_RAM_LEN,
-        .RomOnly { ram } => if ram { ram_bytes_for(header.ram_size)? } else { 0 },
-        .Mbc1 { .. } => ram_bytes_for(header.ram_size)?,
-        .Mbc3 { .. } => ram_bytes_for(header.ram_size)?,
-        .Mbc5 { .. } => ram_bytes_for(header.ram_size)?
+        .RomOnly { ram } => if ram { ram_bytes } else { 0 },
+        .Mbc1 { .. } => ram_bytes,
+        .Mbc3 { .. } => ram_bytes,
+        .Mbc5 { .. } => ram_bytes
     }
 }
 
@@ -215,11 +217,14 @@ pub fn load(move rom: Vec<u8>) -> Cartridge fails { Error } {
     if rom.len() < expected {
         fail .ImageTooSmall { len: rom.len(), expected }
     }
+    let image = if rom.len() > expected { rom.slice(0, expected) } else { rom }
+    let rom_crc = std.hash.crc32(image.view_of())
     let ram_len = ram_len_for(kind, header)?
     Cartridge {
         header,
         kind,
-        rom,
+        rom_crc,
+        rom: image,
         ram: Vec.filled(ram_len, 0u8),
         ram_enabled: false,
         rom_bank_low: 1,
@@ -228,7 +233,8 @@ pub fn load(move rom: Vec<u8>) -> Cartridge fails { Error } {
         rtc: zero_rtc(),
         rtc_latched: zero_rtc(),
         rtc_latch_armed: false,
-        rtc_mapped: false
+        rtc_mapped: false,
+        rtc_subcycles: 0
     }
 }
 
@@ -277,12 +283,8 @@ priv fn ram_read_byte(cart: Cartridge, bank: u64, offset: u64) -> u8 {
     } else {
         let banks = ram_bank_count(cart)
         let mapped = if banks == 0 { 0 } else { bank % banks }
-        let at = mapped * RAM_BANK + (offset % RAM_BANK)
-        if at >= cart.ram.len() {
-            0xff
-        } else {
-            cart.ram.byte(at)
-        }
+        let at = (mapped * RAM_BANK + (offset % RAM_BANK)) % cart.ram.len()
+        cart.ram.byte(at)
     }
 }
 
@@ -299,10 +301,8 @@ priv fn ram_write_byte(mut cart: Cartridge, bank: u64, offset: u64, value: u8) {
             return
         }
         let mapped = bank % banks
-        let at = mapped * RAM_BANK + (offset % RAM_BANK)
-        if at < cart.ram.len() {
-            cart.ram.items.set(at, value)
-        }
+        let at = (mapped * RAM_BANK + (offset % RAM_BANK)) % cart.ram.len()
+        cart.ram.items.set(at, value)
     }
 }
 
@@ -338,7 +338,9 @@ priv fn mbc1_romn_bank(cart: Cartridge) -> u64 {
 }
 
 priv fn mbc1_ram_bank(cart: Cartridge) -> u64 {
-    if cart.banking_mode == 0 {
+    if cart.kind is .Mbc1 { multicart } && multicart {
+        0
+    } else if cart.banking_mode == 0 {
         0
     } else {
         cart.ram_bank.to_u64() & 0x03
@@ -347,24 +349,70 @@ priv fn mbc1_ram_bank(cart: Cartridge) -> u64 {
 
 priv fn rtc_read(rtc: Rtc, reg: u8) -> u8 {
     match reg {
-        0x08 => rtc.seconds,
-        0x09 => rtc.minutes,
-        0x0a => rtc.hours,
-        0x0b => rtc.days_low,
-        0x0c => rtc.days_high,
+        0 => rtc.seconds,
+        1 => rtc.minutes,
+        2 => rtc.hours,
+        3 => rtc.days_low,
+        4 => rtc.days_high,
         _ => 0xff
     }
 }
 
 priv fn rtc_write(mut rtc: Rtc, reg: u8, value: u8) {
     match reg {
-        0x08 => rtc.seconds = value & 0x3f,
-        0x09 => rtc.minutes = value & 0x3f,
-        0x0a => rtc.hours = value & 0x1f,
-        0x0b => rtc.days_low = value,
-        0x0c => rtc.days_high = value & 0xc1,
+        0 => rtc.seconds = value & 0x3f,
+        1 => rtc.minutes = value & 0x3f,
+        2 => rtc.hours = value & 0x1f,
+        3 => rtc.days_low = value,
+        4 => rtc.days_high = value & 0xc1,
         _ => ()
     }
+}
+
+priv fn advance_rtc(mut rtc: Rtc) {
+    let seconds = rtc.seconds + 1
+    if seconds < 60 {
+        rtc.seconds = seconds
+        return
+    }
+    rtc.seconds = 0
+    let minutes = rtc.minutes + 1
+    if minutes < 60 {
+        rtc.minutes = minutes
+        return
+    }
+    rtc.minutes = 0
+    let hours = rtc.hours + 1
+    if hours < 24 {
+        rtc.hours = hours
+        return
+    }
+    rtc.hours = 0
+    let days = ((rtc.days_high & 0x01).to_u16() << 8) | rtc.days_low.to_u16()
+    let next = days + 1
+    if next > 0x1ff {
+        rtc.days_low = 0
+        rtc.days_high = (rtc.days_high & 0x40) | 0x80
+    } else {
+        rtc.days_low = next.to_u8()
+        rtc.days_high = (rtc.days_high & 0xfe) | ((next >> 8) & 1).to_u8()
+    }
+}
+
+/// Advance the MBC3 real-time clock from emulated CPU cycles.
+pub fn tick_rtc(mut cart: Cartridge, double_speed: bool) {
+    if !has_rtc(cart) || (cart.rtc.days_high & 0x40) != 0 {
+        return
+    }
+    cart.rtc_subcycles += if double_speed { 1 } else { 2 }
+    if cart.rtc_subcycles >= RTC_TICK_UNITS {
+        cart.rtc_subcycles -= RTC_TICK_UNITS
+        advance_rtc(mut cart.rtc)
+    }
+}
+
+priv fn rtc_valid(rtc: Rtc) -> bool {
+    rtc.seconds <= 0x3f && rtc.minutes <= 0x3f && rtc.hours <= 0x1f && (rtc.days_high & 0x3e) == 0
 }
 
 priv fn ram_accessible(cart: Cartridge) -> bool {
@@ -460,8 +508,8 @@ priv fn write_mbc3(mut cart: Cartridge, addr: u64, value: u8) {
         let bank = value & 0x7f
         cart.rom_bank_low = if bank == 0 { 1 } else { bank.to_u16() }
     } else if addr < 0x6000 {
-        cart.ram_bank = value
-        cart.rtc_mapped = value >= 0x08 && value <= 0x0c
+        cart.ram_bank = value & 0x07
+        cart.rtc_mapped = (value & 0x08) != 0
     } else if addr < 0x8000 {
         if value == 0x00 {
             cart.rtc_latch_armed = true
@@ -537,6 +585,8 @@ priv fn zip_error_text(err: gb.zip.Error) -> str {
     match err {
         .Truncated => "zip archive is truncated",
         .Malformed => "zip archive is malformed",
+        .UnsupportedZip64 => "ZIP64 archives are not supported",
+        .TooLarge { size } => "zip ROM image is too large ($size bytes; maximum is 8388608 bytes)",
         .UnsupportedMethod { method } => "zip compression method $method is not supported",
         .Encrypted => "encrypted zip archives are not supported",
         .NoRom => "zip archive contains no .gb or .gbc ROM",
@@ -573,6 +623,11 @@ pub fn rtc_latched_state(cart: Cartridge) -> Rtc {
     cart.rtc_latched
 }
 
+/// Bytes of cartridge RAM in a battery file, excluding any RTC footer.
+pub fn battery_ram_len(cart: Cartridge) -> u64 {
+    cart.ram.len()
+}
+
 @derive(Copy, Eq, Show)
 pub enum BatteryError {
     BadLength { len: u64, expected: u64 },
@@ -596,11 +651,11 @@ priv fn rtc_from(data: Vec<u8>, at: u64) -> Rtc fails { BatteryError } {
         fail .BadRtc
     }
     Rtc {
-        seconds: data.byte(at),
-        minutes: data.byte(at + 1),
-        hours: data.byte(at + 2),
+        seconds: data.byte(at) & 0x3f,
+        minutes: data.byte(at + 1) & 0x3f,
+        hours: data.byte(at + 2) & 0x1f,
         days_low: data.byte(at + 3),
-        days_high: data.byte(at + 4)
+        days_high: data.byte(at + 4) & 0xc1
     }
 }
 
@@ -613,7 +668,7 @@ pub fn encode_battery(cart: Cartridge) -> Vec<u8> {
         out.push_byte(0x52)
         out.push_byte(0x54)
         out.push_byte(0x43)
-        out.push_byte(0x31)
+        out.push_byte(0x32)
         out.push_byte(live.seconds)
         out.push_byte(live.minutes)
         out.push_byte(live.hours)
@@ -624,6 +679,7 @@ pub fn encode_battery(cart: Cartridge) -> Vec<u8> {
         out.push_byte(latched.hours)
         out.push_byte(latched.days_low)
         out.push_byte(latched.days_high)
+        gb.codec.put_u32(mut out, cart.rtc_subcycles)
     }
     out
 }
@@ -632,15 +688,34 @@ pub fn encode_battery(cart: Cartridge) -> Vec<u8> {
 pub fn load_battery(mut cart: Cartridge, data: Vec<u8>) -> () fails { BatteryError } {
     let ram_len = cart.ram.len()
     if has_rtc(cart) {
-        if data.len() != ram_len + 14 {
-            fail .BadLength { len: data.len(), expected: ram_len + 14 }
+        let legacy_len = ram_len + 14
+        let ext_len = ram_len + 18
+        if data.len() != legacy_len && data.len() != ext_len {
+            fail .BadLength { len: data.len(), expected: ext_len }
         }
-        copy_ram(mut cart, data, 0)?
-        if data.byte(ram_len) != 0x52 || data.byte(ram_len + 1) != 0x54 || data.byte(ram_len + 2) != 0x43 || data.byte(ram_len + 3) != 0x31 {
+        let version_byte = data.byte(ram_len + 3)
+        let magic_ok = data.byte(ram_len) == 0x52 && data.byte(ram_len + 1) == 0x54 && data.byte(ram_len + 2) == 0x43
+            && ((data.len() == legacy_len && version_byte == 0x31) || (data.len() == ext_len && version_byte == 0x32))
+        if !magic_ok {
             fail .BadRtc
         }
-        cart.rtc = rtc_from(data, ram_len + 4)?
-        cart.rtc_latched = rtc_from(data, ram_len + 9)?
+        let rtc = rtc_from(data, ram_len + 4)?
+        let latched = rtc_from(data, ram_len + 9)?
+        let subcycles = if data.len() == ext_len {
+            data.byte(ram_len + 14).to_u32()
+                | (data.byte(ram_len + 15).to_u32() << 8)
+                | (data.byte(ram_len + 16).to_u32() << 16)
+                | (data.byte(ram_len + 17).to_u32() << 24)
+        } else {
+            0
+        }
+        if subcycles >= RTC_TICK_UNITS {
+            fail .BadRtc
+        }
+        copy_ram(mut cart, data, 0)?
+        cart.rtc = rtc
+        cart.rtc_latched = latched
+        cart.rtc_subcycles = subcycles
     } else {
         if data.len() != ram_len {
             fail .BadLength { len: data.len(), expected: ram_len }
@@ -687,6 +762,7 @@ pub fn encode_mapper(cart: Cartridge, mut out: Vec<u8>) {
     put_rtc(mut out, cart.rtc_latched)
     gb.codec.put_bool(mut out, cart.rtc_latch_armed)
     gb.codec.put_bool(mut out, cart.rtc_mapped)
+    gb.codec.put_u32(mut out, cart.rtc_subcycles)
     gb.codec.put_vec(mut out, cart.ram)
 }
 
@@ -698,17 +774,54 @@ pub fn decode_mapper(mut cart: Cartridge, mut r: gb.codec.Reader) -> () fails { 
     if cartridge_type != cart.header.cartridge_type || rom_size != cart.header.rom_size || ram_size != cart.header.ram_size {
         fail .BadValue
     }
-    cart.ram_enabled = gb.codec.get_bool(mut r)?
-    cart.rom_bank_low = gb.codec.get_u16(mut r)?
-    cart.ram_bank = gb.codec.get_u8(mut r)?
-    cart.banking_mode = gb.codec.get_u8(mut r)?
-    cart.rtc = get_rtc(mut r)?
-    cart.rtc_latched = get_rtc(mut r)?
-    cart.rtc_latch_armed = gb.codec.get_bool(mut r)?
-    cart.rtc_mapped = gb.codec.get_bool(mut r)?
+    let ram_enabled = gb.codec.get_bool(mut r)?
+    let rom_bank_low = gb.codec.get_u16(mut r)?
+    let ram_bank = gb.codec.get_u8(mut r)?
+    let banking_mode = gb.codec.get_u8(mut r)?
+    let rtc = get_rtc(mut r)?
+    let rtc_latched = get_rtc(mut r)?
+    let rtc_latch_armed = gb.codec.get_bool(mut r)?
+    let rtc_mapped = gb.codec.get_bool(mut r)?
+    let rtc_subcycles = gb.codec.get_u32(mut r)?
+    if rtc_subcycles >= RTC_TICK_UNITS || !rtc_valid(rtc) || !rtc_valid(rtc_latched) {
+        fail .BadValue
+    }
+    if banking_mode > 1 {
+        fail .BadValue
+    }
+    if cart.kind is .RomOnly { .. } {
+        if rom_bank_low != 1 || ram_bank != 0 {
+            fail .BadValue
+        }
+    } else if cart.kind is .Mbc1 { .. } {
+        if rom_bank_low > 255 || ram_bank > 3 {
+            fail .BadValue
+        }
+    } else if cart.kind is .Mbc2 {
+        if rom_bank_low < 1 || rom_bank_low > 15 || ram_bank != 0 {
+            fail .BadValue
+        }
+    } else if cart.kind is .Mbc3 { .. } {
+        if rom_bank_low < 1 || rom_bank_low > 127 || ram_bank > 7 {
+            fail .BadValue
+        }
+    } else if cart.kind is .Mbc5 { .. } {
+        if rom_bank_low > 511 {
+            fail .BadValue
+        }
+    }
     let ram = gb.codec.get_vec(mut r)?
     if ram.len() != cart.ram.len() {
         fail .BadValue
     }
+    cart.ram_enabled = ram_enabled
+    cart.rom_bank_low = rom_bank_low
+    cart.ram_bank = ram_bank
+    cart.banking_mode = banking_mode
+    cart.rtc = rtc
+    cart.rtc_latched = rtc_latched
+    cart.rtc_latch_armed = rtc_latch_armed
+    cart.rtc_mapped = rtc_mapped
+    cart.rtc_subcycles = rtc_subcycles
     cart.ram = ram
 }

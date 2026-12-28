@@ -75,10 +75,12 @@ test "sprite limit draws only the first ten objects on a line" {
     for i in 0..10 {
         put_sprite(mut m, i.to_u16(), 16, 8 + i.to_u8() * 8, 1, 0)
     }
-    put_sprite(mut m, 10, 16, 8, 2, 0)
+    put_sprite(mut m, 10, 16, 96, 2, 0)
     gb.machine.write(mut m, 0xff40, 0x93)
     run_frames(mut m, 2)
     assert pixel(m, 0, 0) == 0x00
+    assert pixel(m, 79, 0) == 0x00
+    assert pixel(m, 88, 0) == 0xff
 }
 
 test "8x16 sprites ignore tile index bit 0 and use both tiles" {
@@ -150,4 +152,201 @@ test "background-to-sprite priority hides objects behind nonzero background colo
     run_frames(mut m, 2)
     assert pixel(m, 0, 0) == 0xaa
     assert pixel(m, 80, 0) == 0x00
+}
+
+test "DMG window is hidden when LCDC.0 disables BG and window" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    fill_tile(mut m, 0, 0x00, 0x00)
+    fill_tile(mut m, 1, 0xff, 0xff)
+    fill_map(mut m, 0)
+    for i in 0..1024 {
+        gb.machine.write(mut m, 0x9c00 + i.to_u16(), 1)
+    }
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xff47, 0xe4)
+    gb.machine.write(mut m, 0xff4a, 0)
+    gb.machine.write(mut m, 0xff4b, 7)
+    gb.machine.write(mut m, 0xff40, 0xf0)
+    run_frames(mut m, 2)
+    assert pixel(m, 0, 0) == 0xff
+    gb.machine.write(mut m, 0xff40, 0xf1)
+    run_frames(mut m, 2)
+    assert pixel(m, 0, 0) == 0x00
+}
+
+test "sprites at OAM X 1..7 clip at the left edge instead of vanishing" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    fill_tile(mut m, 0, 0x00, 0x00)
+    fill_tile(mut m, 1, 0xff, 0xff)
+    fill_map(mut m, 0)
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xff47, 0xe4)
+    gb.machine.write(mut m, 0xff48, 0xe4)
+    put_sprite(mut m, 0, 16, 1, 1, 0)
+    gb.machine.write(mut m, 0xff40, 0x93)
+    run_frames(mut m, 2)
+    assert pixel(m, 0, 0) == 0x00
+    assert pixel(m, 0, 7) == 0x00
+    assert pixel(m, 1, 0) == 0xff
+}
+
+test "enabling the window while LY equals WY draws it on that line" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    fill_tile(mut m, 0, 0x00, 0x00)
+    fill_tile(mut m, 1, 0xff, 0xff)
+    fill_map(mut m, 0)
+    for i in 0..1024 {
+        gb.machine.write(mut m, 0x9c00 + i.to_u16(), 1)
+    }
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xff47, 0xe4)
+    gb.machine.write(mut m, 0xff4a, 10)
+    gb.machine.write(mut m, 0xff4b, 7)
+    gb.machine.write(mut m, 0xff40, 0xd1)
+    while m.ly < 10 {
+        gb.machine.tick(mut m)
+    }
+    gb.machine.write(mut m, 0xff40, 0xf1)
+    let target = m.frames + 1
+    while m.frames < target {
+        gb.machine.tick(mut m)
+    }
+    assert pixel(m, 0, 9) == 0xff
+    assert pixel(m, 0, 10) == 0x00
+}
+
+test "DMG OAM bug glitches an accessed scan row and is disabled on CGB" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    for i in 0..160 {
+        gb.machine.write(mut m, 0xfe00 + i.to_u16(), i.to_u8())
+    }
+    gb.machine.write(mut m, 0xff40, 0x81)
+    while !(m.ly == 1 && m.ppu_dot >= 3 && m.ppu_dot < 7) {
+        gb.machine.tick(mut m)
+    }
+    gb.machine.trigger_oam_bug(mut m, 0xfe00)
+    gb.machine.write(mut m, 0xff40, 0x00)
+    assert gb.machine.read(mut m, 0xfe08) == 0x00
+    assert gb.machine.read(mut m, 0xfe09) == 0x01
+    assert gb.machine.read(mut m, 0xfe0a) == 0x02
+    assert gb.machine.read(mut m, 0xfe0f) == 0x07
+
+    let cgb = boot_machine()?
+    lcd_off(mut cgb)
+    for i in 0..160 {
+        gb.machine.write(mut cgb, 0xfe00 + i.to_u16(), i.to_u8())
+    }
+    cgb.hw_cgb = true
+    cgb.accessed_oam_row = 8
+    gb.machine.trigger_oam_bug(mut cgb, 0xfe00)
+    assert gb.machine.read(mut cgb, 0xfe08) == 0x08
+    assert gb.machine.read(mut cgb, 0xfe0a) == 0x0a
+}
+
+test "DMG blocked OAM read on the first scanline boundary corrupts row zero" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xfe00, 0xff)
+    gb.machine.write(mut m, 0xfe01, 0xff)
+    gb.machine.write(mut m, 0xfe0a, 0xff)
+    gb.machine.write(mut m, 0xfe0b, 0xff)
+    gb.machine.write(mut m, 0xfe0c, 0x12)
+    gb.machine.write(mut m, 0xfe0d, 0x13)
+    gb.machine.write(mut m, 0xfe0e, 0x14)
+    gb.machine.write(mut m, 0xfe0f, 0x15)
+    gb.machine.write(mut m, 0xff40, 0x81)
+    while m.ly == 0 {
+        gb.machine.tick(mut m)
+    }
+    assert m.ppu_dot == 0
+    assert gb.machine.read(mut m, 0xfe0a) == 0xff
+    gb.machine.write(mut m, 0xff40, 0x00)
+    assert gb.machine.read(mut m, 0xfe00) == 0xff
+    assert gb.machine.read(mut m, 0xfe01) == 0xff
+    assert gb.machine.read(mut m, 0xfe02) == 0xff
+    assert gb.machine.read(mut m, 0xfe03) == 0xff
+    assert gb.machine.read(mut m, 0xfe04) == 0x12
+    assert gb.machine.read(mut m, 0xfe07) == 0x15
+    assert gb.machine.read(mut m, 0xfe08) == 0xff
+    assert gb.machine.read(mut m, 0xfe09) == 0xff
+}
+
+test "DMG blocked OAM write on the first scanline boundary corrupts row zero" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xfe00, 0x0f)
+    gb.machine.write(mut m, 0xfe01, 0xf0)
+    gb.machine.write(mut m, 0xfe0c, 0x21)
+    gb.machine.write(mut m, 0xfe0d, 0x22)
+    gb.machine.write(mut m, 0xfe0e, 0x23)
+    gb.machine.write(mut m, 0xfe0f, 0x24)
+    gb.machine.write(mut m, 0xff40, 0x81)
+    while m.ly == 0 {
+        gb.machine.tick(mut m)
+    }
+    assert m.ppu_dot == 0
+    gb.machine.write(mut m, 0xfe0a, 0x77)
+    gb.machine.write(mut m, 0xff40, 0x00)
+    assert gb.machine.read(mut m, 0xfe00) == 0x07
+    assert gb.machine.read(mut m, 0xfe01) == 0x00
+    assert gb.machine.read(mut m, 0xfe02) == 0x77
+    assert gb.machine.read(mut m, 0xfe03) == 0x00
+    assert gb.machine.read(mut m, 0xfe04) == 0x21
+    assert gb.machine.read(mut m, 0xfe07) == 0x24
+    assert gb.machine.read(mut m, 0xfe0a) == 0x77
+    assert gb.machine.read(mut m, 0xfe0c) == 0x21
+}
+
+
+test "DMG OAM writes stay clean in VBlank and immediately after LCDC off" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    for i in 0..160 {
+        gb.machine.write(mut m, 0xfe00 + i.to_u16(), i.to_u8())
+    }
+    gb.machine.write(mut m, 0xff40, 0x81)
+    while !(m.ly == 144 && m.ppu_dot == 0) {
+        gb.machine.tick(mut m)
+    }
+    gb.machine.write(mut m, 0xfe00, 0x77)
+    gb.machine.write(mut m, 0xff40, 0x00)
+    assert gb.machine.read(mut m, 0xfe00) == 0x77
+    assert gb.machine.read(mut m, 0xfe01) == 0x01
+    assert gb.machine.read(mut m, 0xfe08) == 0x08
+
+    gb.machine.write(mut m, 0xff40, 0x81)
+    while !(m.ly == 1 && m.ppu_dot >= 3 && m.ppu_dot < 7) {
+        gb.machine.tick(mut m)
+    }
+    gb.machine.write(mut m, 0xff40, 0x00)
+    gb.machine.write(mut m, 0xfe08, 0x5a)
+    assert gb.machine.read(mut m, 0xfe08) == 0x5a
+    assert gb.machine.read(mut m, 0xfe09) == 0x09
+    assert gb.machine.read(mut m, 0xfe00) == 0x77
+}
+
+test "crafted mid-line sprite state does not trap rendering" {
+    let m = boot_machine()?
+    lcd_off(mut m)
+    fill_tile(mut m, 0, 0x00, 0x00)
+    fill_tile(mut m, 1, 0xff, 0xff)
+    fill_map(mut m, 0)
+    clear_oam(mut m)
+    gb.machine.write(mut m, 0xff47, 0xe4)
+    gb.machine.write(mut m, 0xff48, 0xe4)
+    put_sprite(mut m, 0, 255, 8, 1, 0)
+    gb.machine.write(mut m, 0xff40, 0x93)
+    while m.ppu_dot < 96 {
+        gb.machine.tick(mut m)
+    }
+    m.line_obj.items.set(0, 0)
+    m.line_obj_n = 1
+    gb.machine.tick(mut m)
+    assert pixel(m, 0, 0) == 0xff
 }

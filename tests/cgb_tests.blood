@@ -109,3 +109,137 @@ test "double-speed mode switches on STOP after KEY1 is armed" {
     gb.machine.tick(mut m)
     assert m.cycles == start + 2
 }
+
+test "CGB serial preserves SC bit 1 and completes fast transfers" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff02, 0x81)
+    assert gb.machine.read(mut m, 0xff02) & 0x02 == 0
+    gb.machine.write(mut m, 0xff01, 0xab)
+    gb.machine.write(mut m, 0xff02, 0x83)
+    assert gb.machine.read(mut m, 0xff02) & 0x82 == 0x82
+    for _ in 0..200 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0xff02) & 0x80 == 0
+    assert gb.machine.read(mut m, 0xff02) & 0x02 != 0
+    assert gb.machine.read(mut m, 0xff01) == 0xff
+}
+
+test "HDMA destination overflow aborts the transfer and keeps remaining count" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    for i in 0..16 {
+        gb.machine.write(mut m, 0xc000 + i.to_u16(), 0x11 + i.to_u8())
+    }
+    gb.machine.write(mut m, 0x8000, 0xaa)
+    gb.machine.write(mut m, 0x9ff0, 0x00)
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0xff)
+    gb.machine.write(mut m, 0xff54, 0xf0)
+    gb.machine.write(mut m, 0xff55, 0x01)
+    assert gb.machine.read(mut m, 0x9ff0) == 0x11
+    assert gb.machine.read(mut m, 0x8000) == 0xaa
+    assert gb.machine.read(mut m, 0xff55) == 0x80
+}
+
+test "CGB undocumented FF56 and FF74 registers keep their written bits" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff56, 0x01)
+    assert gb.machine.read(mut m, 0xff56) == 0x2f
+    gb.machine.write(mut m, 0xff56, 0xc1)
+    assert gb.machine.read(mut m, 0xff56) == 0xef
+    gb.machine.write(mut m, 0xff74, 0x12)
+    assert gb.machine.read(mut m, 0xff74) == 0x12
+    let dmg = boot_dmg()?
+    gb.machine.write(mut dmg, 0xff74, 0x12)
+    assert gb.machine.read(mut dmg, 0xff74) == 0xff
+    assert gb.machine.read(mut dmg, 0xff56) == 0xff
+}
+
+test "CGB disables VRAM reads at mode 3 start rather than late mode 2" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    gb.machine.write(mut m, 0x8000, 0x5a)
+    gb.machine.write(mut m, 0xff40, 0x91)
+    while m.ly < 1 {
+        gb.machine.tick(mut m)
+    }
+    while m.ppu_dot < 78 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0x8000) == 0x5a
+    while m.ppu_dot < 84 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0x8000) == 0xff
+}
+
+priv fn boot_dmg() -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom.items.set(0x14d, 0x25)
+    let cart = gb.cartridge.load(rom)?
+    gb.machine.boot(cart)?
+}
+
+test "HDMA HBlank copies pause while the CPU is halted" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    for i in 0..48 {
+        gb.machine.write(mut m, 0xc000 + i.to_u16(), 0x10 + (i / 16).to_u8())
+        gb.machine.write(mut m, 0x9000 + i.to_u16(), 0x00)
+    }
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x90)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    gb.machine.write(mut m, 0xff55, 0x82)
+    assert gb.machine.read(mut m, 0x9000) == 0x10
+    gb.machine.write(mut m, 0xff40, 0x91)
+    m.halted = true
+    for _ in 0..500 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0x9010) == 0x00
+    m.halted = false
+    for _ in 0..456 {
+        gb.machine.tick(mut m)
+    }
+    assert gb.machine.read(mut m, 0x9010) == 0x11
+}
+
+test "GDMA charges CPU stall cycles for each block" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x80)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    let before = m.cycles
+    gb.machine.write(mut m, 0xff55, 0x00)
+    let after_write = m.cycles
+    gb.cpu.step(mut m)?
+    assert m.cycles - before >= 32
+    assert after_write >= before
+}
+
+
+test "accumulated HDMA stall cycles round-trip through a save state" {
+    let m = boot_cgb([0x00])?
+    gb.machine.write(mut m, 0xff40, 0x00)
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x90)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    for _ in 0..5 {
+        gb.machine.write(mut m, 0xff55, 0x7f)
+    }
+    assert m.stall_cycles == 20480
+    let saved = gb.save.encode_state(m)
+    let restored = boot_cgb([0x00])?
+    gb.save.decode_state(mut restored, saved)?
+    assert restored.stall_cycles == 20480
+    assert gb.save.encode_state(restored) == saved
+}

@@ -51,6 +51,13 @@ SAMESUITE_EXCEPTIONS = {
     "apu/channel_4/channel_4_freq_change.gb",
     "apu/channel_1/channel_1_sweep_restart_2.gb",
 }
+ACID2_PINS = {
+    "dmg-acid2.gb": "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1",
+    "reference-dmg.png": "ca966d50895c7efef05838590d148c2cbfd7fba57dab986f25b35b4da71abb57",
+    "reference-cgb.png": "cbf039fd613a6db3c3d830a6a1d887efbc892aea4578ffc569b61f66a9e07ced",
+    "cgb-acid2.gbc": "197fb0bcec544f0400527fc707e0a94f55435974986e6986b424ace5de81720e",
+    "reference.png": "9ea9c262c5383353e77d715d021a0f7c5ccbe438f88082cb225756e50c4fdf01",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -59,6 +66,13 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def pinned_acid2(name: str) -> str:
+    actual = sha256_file(ROMS / "acid2" / name)
+    if actual != ACID2_PINS[name]:
+        raise SystemExit(f"acid2/{name} hash {actual} != pinned {ACID2_PINS[name]}")
+    return actual
 
 
 def download(url: str, dest: Path, pin: str) -> None:
@@ -152,39 +166,39 @@ def main() -> None:
             "suite": "acid2",
             "path": "conformance/roms/acid2/dmg-acid2.gb",
             "source_path": "dmg-acid2.gb",
-            "sha256": sha256_file(ROMS / "acid2" / "dmg-acid2.gb"),
+            "sha256": pinned_acid2("dmg-acid2.gb"),
             "model": "dmg",
             "tier": "dmg-ppu",
             "protocol": "reference-image",
             "checkpoint": 300,
             "reference": "conformance/roms/acid2/reference-dmg.png",
-            "reference_sha256": sha256_file(ROMS / "acid2" / "reference-dmg.png"),
+            "reference_sha256": pinned_acid2("reference-dmg.png"),
         },
         {
             "id": "acid2/dmg-acid2-cgb",
             "suite": "acid2",
             "path": "conformance/roms/acid2/dmg-acid2.gb",
             "source_path": "dmg-acid2.gb",
-            "sha256": sha256_file(ROMS / "acid2" / "dmg-acid2.gb"),
+            "sha256": pinned_acid2("dmg-acid2.gb"),
             "model": "cgb",
             "tier": "cgb",
             "protocol": "reference-image",
             "checkpoint": 300,
             "reference": "conformance/roms/acid2/reference-cgb.png",
-            "reference_sha256": sha256_file(ROMS / "acid2" / "reference-cgb.png"),
+            "reference_sha256": pinned_acid2("reference-cgb.png"),
         },
         {
             "id": "acid2/cgb-acid2-cgb",
             "suite": "acid2",
             "path": "conformance/roms/acid2/cgb-acid2.gbc",
             "source_path": "cgb-acid2.gbc",
-            "sha256": sha256_file(ROMS / "acid2" / "cgb-acid2.gbc"),
+            "sha256": pinned_acid2("cgb-acid2.gbc"),
             "model": "cgb",
             "tier": "cgb",
             "protocol": "reference-image",
             "checkpoint": 300,
             "reference": "conformance/roms/acid2/reference.png",
-            "reference_sha256": sha256_file(ROMS / "acid2" / "reference.png"),
+            "reference_sha256": pinned_acid2("reference.png"),
         },
     ]
     cases.extend(acid2)
@@ -195,7 +209,7 @@ def main() -> None:
         ("mem_timing/mem_timing.gb", "dmg", "cpu", 600),
         ("halt_bug.gb", "dmg", "cpu", 600),
         ("oam_bug/oam_bug.gb", "dmg", "cpu", 3600),
-        ("interrupt_time/interrupt_time.gb", "dmg", "cpu", 600),
+        ("interrupt_time/interrupt_time.gb", "cgb", "cpu", 600),
         ("dmg_sound/dmg_sound.gb", "dmg", "apu", 4200),
         ("cgb_sound/cgb_sound.gb", "cgb", "apu", 4200),
     ]
@@ -334,8 +348,8 @@ def main() -> None:
         "frames = 600",
         "sample_rate = 48000",
         "oracle_skip_samples = 134774",
-        "rms_max = 400",
-        "max_abs = 14000",
+        "rms_max = 250",
+        "max_abs = 11000",
         "length_slack = 2048",
         "",
     ]

@@ -1,0 +1,222 @@
+namespace gb
+
+priv fn property_blank_rom(cgb_flag: u8) -> Vec<u8> {
+    let rom = Vec.filled(32 * 1024, 0u8)
+    let title = "PROP"
+    for i in 0..title.len() {
+        rom.items.set(0x134 + i, title.byte(i))
+    }
+    rom.items.set(0x143, cgb_flag)
+    rom.items.set(0x147, 0x00)
+    rom.items.set(0x148, 0x00)
+    rom.items.set(0x149, 0x00)
+    rom
+}
+
+priv fn property_dmg_machine() -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(property_blank_rom(0x00))?
+    let m = gb.machine.boot(cart)?
+    gb.machine.write(mut m, 0xc000, 0x42)
+    gb.machine.write(mut m, 0xff04, 0x00)
+    let target = m.frames + 2
+    while m.frames < target {
+        gb.cpu.step(mut m)?
+    }
+    m
+}
+
+priv fn property_cgb_machine() -> gb.machine.Machine fails { gb.cartridge.Error, gb.machine.Error } {
+    let cart = gb.cartridge.load(property_blank_rom(0x80))?
+    let m = gb.machine.boot_model(cart, true)?
+    gb.machine.write(mut m, 0xc000, 0x24)
+    gb.machine.write(mut m, 0xff26, 0x80)
+    gb.machine.write(mut m, 0xff11, 0x80)
+    gb.machine.write(mut m, 0xff12, 0xf3)
+    gb.machine.write(mut m, 0xff13, 0x00)
+    gb.machine.write(mut m, 0xff14, 0x87)
+    gb.machine.write(mut m, 0xff51, 0xc0)
+    gb.machine.write(mut m, 0xff52, 0x00)
+    gb.machine.write(mut m, 0xff53, 0x90)
+    gb.machine.write(mut m, 0xff54, 0x00)
+    gb.machine.write(mut m, 0xff55, 0x00)
+    let target = m.frames + 2
+    while m.frames < target {
+        gb.cpu.step(mut m)?
+    }
+    m
+}
+
+priv fn run_forward_or_false(mut m: gb.machine.Machine, frames: u64) -> bool {
+    let target = m.frames + frames
+    let budget = frames.saturating_mul(200_000).saturating_add(1000)
+    let steps: u64 = 0
+    while m.frames < target {
+        if steps >= budget {
+            return false
+        }
+        let stepped = try {
+            gb.cpu.step(mut m)?
+            true
+        } catch {
+            gb.machine.Error.IllegalOpcode { .. } => false,
+            gb.machine.Error.CgbOnlyCartridge => false
+        }
+        if !stepped {
+            return false
+        }
+        steps += 1
+    }
+    true
+}
+
+priv fn check_payload_mutations(base: gb.machine.Machine) -> bool needs { std.test.Asserts } {
+    let base_payload = gb.machine.encode_state(base)
+    let base_machine = base.clone()
+    let accepted: u64 = 0
+    let rejected: u64 = 0
+    verify.property(
+        name: "save_state_payload_mutations",
+        seed: 0x5EED_5A7E_1234_5678u64,
+        trials: 96u64,
+        shrink_replays: 128u64
+    ) { mut t =>
+        let len = base_payload.len()
+        let mode = t.pick(5)
+        let data = base_payload.clone()
+        if mode == 3 {
+            let cut = t.uint_span(1, len - 1)
+            let truncated = data.slice(0, cut)
+            let candidate = base_machine.clone()
+            let before = gb.machine.encode_state(candidate)
+            let decoded = try {
+                gb.machine.decode_state(mut candidate, truncated)?
+                true
+            } catch {
+                gb.codec.Error.Truncated => false,
+                gb.codec.Error.BadValue => false
+            }
+            if decoded {
+                accepted += 1
+                let canonical = gb.machine.encode_state(candidate)
+                let replayed = base_machine.clone()
+                let stable = try {
+                    gb.machine.decode_state(mut replayed, canonical.clone())?
+                    true
+                } catch {
+                    gb.codec.Error.Truncated => false,
+                    gb.codec.Error.BadValue => false
+                }
+                stable && run_forward_or_false(mut replayed, 1) && gb.machine.encode_state(replayed) != canonical
+            } else {
+                rejected += 1
+                gb.machine.encode_state(candidate) == before
+            }
+        } else if mode == 4 {
+            let extra = t.uint_span(1, 4)
+            for _ in 0..extra {
+                data.push_byte(t.pick(256).to_u8())
+            }
+            let candidate = base_machine.clone()
+            let before = gb.machine.encode_state(candidate)
+            let decoded = try {
+                gb.machine.decode_state(mut candidate, data)?
+                true
+            } catch {
+                gb.codec.Error.Truncated => false,
+                gb.codec.Error.BadValue => false
+            }
+            if decoded {
+                accepted += 1
+                let canonical = gb.machine.encode_state(candidate)
+                let replayed = base_machine.clone()
+                let stable = try {
+                    gb.machine.decode_state(mut replayed, canonical.clone())?
+                    true
+                } catch {
+                    gb.codec.Error.Truncated => false,
+                    gb.codec.Error.BadValue => false
+                }
+                stable && run_forward_or_false(mut replayed, 1)
+            } else {
+                rejected += 1
+                gb.machine.encode_state(candidate) == before
+            }
+        } else {
+            let lo = if mode == 0 { 0 } else if mode == 1 { len / 3 } else { len - 4096 }
+            let hi = if mode == 0 { 4096 } else if mode == 1 { (len * 2) / 3 } else { len }
+            let changes = t.uint_span(1, 4)
+            for _ in 0..changes {
+                let at = lo + t.pick(hi - lo)
+                let mask = (t.pick(255) + 1).to_u8()
+                t.show("mode", mode)
+                t.show("at", at)
+                t.show("mask", mask)
+                data.items.set(at, data.byte(at) ^ mask)
+            }
+            let candidate = base_machine.clone()
+            let before = gb.machine.encode_state(candidate)
+            let decoded = try {
+                gb.machine.decode_state(mut candidate, data)?
+                true
+            } catch {
+                gb.codec.Error.Truncated => false,
+                gb.codec.Error.BadValue => false
+            }
+            if decoded {
+                accepted += 1
+                let canonical = gb.machine.encode_state(candidate)
+                let replayed = base_machine.clone()
+                let stable = try {
+                    gb.machine.decode_state(mut replayed, canonical.clone())?
+                    true
+                } catch {
+                    gb.codec.Error.Truncated => false,
+                    gb.codec.Error.BadValue => false
+                }
+                stable && run_forward_or_false(mut replayed, 1)
+            } else {
+                rejected += 1
+                gb.machine.encode_state(candidate) == before
+            }
+        }
+    }
+    accepted > 0 && rejected > 0
+}
+
+priv fn decode_rejected_unchanged(base: gb.machine.Machine, move data: Vec<u8>) -> bool {
+    let candidate = base.clone()
+    let before = gb.machine.encode_state(candidate)
+    let decoded = try {
+        gb.machine.decode_state(mut candidate, move data)?
+        true
+    } catch {
+        gb.codec.Error.Truncated => false,
+        gb.codec.Error.BadValue => false
+    }
+    !decoded && gb.machine.encode_state(candidate) == before
+}
+
+test "save-state payload mutations either canonicalize or leave the machine unchanged" {
+    assert check_payload_mutations(property_dmg_machine()?)
+    assert check_payload_mutations(property_cgb_machine()?)
+}
+
+test "deterministic malformed save-state payloads are rejected atomically" {
+    let base = property_dmg_machine()?
+    let payload = gb.machine.encode_state(base)
+
+    let flipped_bool = payload.clone()
+    flipped_bool.items.set(0, flipped_bool.byte(0) ^ 0x01)
+    assert decode_rejected_unchanged(base, move flipped_bool)
+
+    let bad_ime_delay = payload.clone()
+    bad_ime_delay.items.set(14, 2)
+    assert decode_rejected_unchanged(base, move bad_ime_delay)
+
+    let truncated = payload.slice(0, payload.len() - 1)
+    assert decode_rejected_unchanged(base, move truncated)
+
+    let appended = payload.clone()
+    appended.push_byte(0x5a)
+    assert decode_rejected_unchanged(base, move appended)
+}

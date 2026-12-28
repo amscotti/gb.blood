@@ -1,8 +1,9 @@
 namespace gb.apu
 
-const SAMPLE_RATE: u64 = 48000
-const CPU_HZ: u64 = 4194304
+pub const SAMPLE_RATE: u32 = 48_000
+const CPU_HZ: u64 = 4_194_304
 const CH_STEP: i16 = 34
+const BYTES_PER_SAMPLE: u64 = 4
 
 @derive(Copy)
 pub struct Square {
@@ -39,6 +40,7 @@ pub struct Wave {
     timer: u16,
     pos: u8,
     sample: u8,
+    held_byte: u8,
     just_read: bool,
     started: bool
 }
@@ -161,6 +163,7 @@ priv fn blank_wave() -> Wave {
         timer: 0,
         pos: 0,
         sample: 0,
+        held_byte: 0,
         just_read: false,
         started: false
     }
@@ -199,20 +202,6 @@ priv fn duty_high(duty: u8, pos: u8) -> bool {
         2 => pos == 0 || pos >= 5,
         _ => pos >= 1 && pos <= 6
     }
-}
-
-priv fn noise_period(divisor: u8, shift: u8) -> u32 {
-    let base: u32 = match divisor {
-        0 => 8,
-        1 => 16,
-        2 => 32,
-        3 => 48,
-        4 => 64,
-        5 => 80,
-        6 => 96,
-        _ => 112
-    }
-    base << shift
 }
 
 priv fn noise_step_tcycles(divisor: u8) -> u32 {
@@ -309,7 +298,7 @@ priv fn wave_shift(code: u8) -> u8 {
 }
 
 /// Boot the APU in the documented post-boot powered-on state.
-pub fn boot(cgb: bool, div: u16) -> Apu {
+pub fn boot(cgb: bool) -> Apu {
     let wave = if cgb {
         let w = filled(16, 0)
         for i in 0..16 {
@@ -382,15 +371,17 @@ pub fn boot(cgb: bool, div: u16) -> Apu {
     a.ch1.freq = 0x07ff
     a.ch1.timer = 4
     a.ch1.duty_out = duty_high(a.ch1.duty, a.ch1.duty_pos)
-    let _ = div
     a
 }
 
 pub fn set_capture(mut a: Apu, on: bool) {
     a.capture = on
-    if on {
-        a.audio = []
-        a.sample_acc = 0
+    a.audio = []
+}
+
+pub fn reserve_capture(mut a: Apu, bytes: u64) {
+    if bytes > 0 {
+        a.audio.reserve(bytes)
     }
 }
 
@@ -406,9 +397,13 @@ pub fn audio_len(a: Apu) -> u64 {
     a.audio.len()
 }
 
+pub fn audio_capacity(a: Apu) -> u64 {
+    a.audio.cap()
+}
+
 /// Bound for the desktop drain queue: 250 ms of 48 kHz stereo s16.
 pub fn live_bound() -> u64 {
-    48000 * 4 / 4
+    SAMPLE_RATE.to_u64() * BYTES_PER_SAMPLE / 4
 }
 
 pub fn set_live(mut a: Apu, on: bool) {
@@ -431,7 +426,8 @@ priv fn push_live(mut a: Apu, left: i16, right: i16) {
     a.live_audio.push_u16_le(right.to_u16())
     let bound = live_bound()
     if a.live_audio.len() > bound {
-        let drop = a.live_audio.len() - bound
+        let keep = bound / 2
+        let drop = a.live_audio.len() - keep
         a.live_audio = a.live_audio.slice(drop, a.live_audio.len())
     }
 }
@@ -453,19 +449,19 @@ pub fn pcm34(a: Apu) -> u8 {
 priv fn nr52(a: Apu) -> u8 {
     let v: u8 = 0x70
     if a.enabled {
-        v = v | 0x80
+        v |= 0x80
     }
     if a.ch1.enabled {
-        v = v | 0x01
+        v |= 0x01
     }
     if a.ch2.enabled {
-        v = v | 0x02
+        v |= 0x02
     }
     if a.ch3.enabled {
-        v = v | 0x04
+        v |= 0x04
     }
     if a.ch4.enabled {
-        v = v | 0x08
+        v |= 0x08
     }
     v
 }
@@ -695,12 +691,8 @@ priv fn trigger_wave(mut a: Apu) {
     a.ch3.dac = (a.nr30 & 0x80) != 0
     a.ch3.freq = ((a.nr34 & 0x07).to_u16() << 8) | a.nr33.to_u16()
     a.ch3.timer = (2048 - a.ch3.freq) * 2 + 6
-    let was_active = a.ch3.enabled
     a.ch3.pos = 0
     a.ch3.started = false
-    if !was_active {
-        a.ch3.sample = 0
-    }
     a.ch3.volume_code = (a.nr32 >> 5) & 0x03
     if a.ch3.length == 0 {
         a.ch3.length = 256
@@ -708,6 +700,7 @@ priv fn trigger_wave(mut a: Apu) {
     }
     if a.ch3.dac {
         a.ch3.enabled = true
+        a.ch3.sample = (a.ch3.held_byte >> 4) >> wave_shift(a.ch3.volume_code)
     } else {
         a.ch3.enabled = false
         a.ch3.sample = 0
@@ -1043,7 +1036,7 @@ pub fn div_event(mut a: Apu, double_speed: bool) {
     }
 }
 
-priv fn tick_square(mut ch: Square, double_speed: bool) {
+priv fn tick_square(mut ch: Square) {
     if !ch.enabled {
         ch.sample = 0
         ch.reload_hold = 0
@@ -1075,7 +1068,6 @@ priv fn tick_square(mut ch: Square, double_speed: bool) {
 priv fn tick_wave(mut a: Apu) {
     a.ch3.just_read = false
     if !a.ch3.enabled {
-        a.ch3.sample = 0
         return
     }
     if a.ch3.timer > 0 {
@@ -1087,6 +1079,7 @@ priv fn tick_wave(mut a: Apu) {
         a.ch3.just_read = true
         a.ch3.started = true
         let byte = a.wave[(a.ch3.pos / 2).to_u64()]
+        a.ch3.held_byte = byte
         let nibble = if (a.ch3.pos & 1) == 0 { byte >> 4 } else { byte & 0x0f }
         a.ch3.sample = nibble >> wave_shift(a.ch3.volume_code)
     }
@@ -1156,11 +1149,11 @@ priv fn emit_sample(mut a: Apu) {
 
 priv fn step_channels(mut a: Apu) {
     tick_sweep_calc(mut a)
-    tick_square(mut a.ch1, a.double_speed)
-    tick_square(mut a.ch2, a.double_speed)
+    tick_square(mut a.ch1)
+    tick_square(mut a.ch2)
     tick_wave(mut a)
     tick_noise(mut a)
-    a.sample_acc = a.sample_acc.wrapping_add(SAMPLE_RATE)
+    a.sample_acc = a.sample_acc.wrapping_add(SAMPLE_RATE.to_u64())
     if a.sample_acc >= CPU_HZ {
         a.sample_acc = a.sample_acc.wrapping_sub(CPU_HZ)
         emit_sample(mut a)
@@ -1477,6 +1470,7 @@ priv fn put_wave_ch(ch: Wave, mut out: Vec<u8>) {
     gb.codec.put_u16(mut out, ch.timer)
     gb.codec.put_u8(mut out, ch.pos)
     gb.codec.put_u8(mut out, ch.sample)
+    gb.codec.put_u8(mut out, ch.held_byte)
     gb.codec.put_bool(mut out, ch.just_read)
     gb.codec.put_bool(mut out, ch.started)
 }
@@ -1492,6 +1486,7 @@ priv fn get_wave_ch(mut r: gb.codec.Reader) -> Wave fails { gb.codec.Error } {
         timer: gb.codec.get_u16(mut r)?,
         pos: gb.codec.get_u8(mut r)?,
         sample: gb.codec.get_u8(mut r)?,
+        held_byte: gb.codec.get_u8(mut r)?,
         just_read: gb.codec.get_bool(mut r)?,
         started: gb.codec.get_bool(mut r)?
     }
@@ -1619,6 +1614,23 @@ pub fn restore_capture(mut a: Apu, on: bool, move audio: Vec<u8>) {
     a.audio = audio
 }
 
+pub fn live_on(a: Apu) -> bool {
+    a.live
+}
+
+pub fn live_bytes(a: Apu) -> Vec<u8> {
+    a.live_audio.clone()
+}
+
+pub fn restore_live(mut a: Apu, on: bool, move audio: Vec<u8>) {
+    a.live = on
+    a.live_audio = audio
+}
+
+pub fn set_double_speed(mut a: Apu, on: bool) {
+    a.double_speed = on
+}
+
 /// Decode the full APU state.
 pub fn decode(mut r: gb.codec.Reader) -> Apu fails { gb.codec.Error } {
     let enabled = gb.codec.get_bool(mut r)?
@@ -1647,7 +1659,7 @@ pub fn decode(mut r: gb.codec.Reader) -> Apu fails { gb.codec.Error } {
     if wave.len() != 16 {
         fail .BadValue
     }
-    Apu {
+    let a = Apu {
         enabled,
         cgb,
         nr10,
@@ -1699,4 +1711,49 @@ pub fn decode(mut r: gb.codec.Reader) -> Apu fails { gb.codec.Error } {
         live: false,
         live_audio: []
     }
+    if !apu_state_valid(a) {
+        fail .BadValue
+    }
+    a
+}
+
+priv fn apu_state_valid(a: Apu) -> bool {
+    if a.ch1.freq > 2047 || a.ch2.freq > 2047 || a.ch3.freq > 2047 {
+        return false
+    }
+    if a.ch1.duty > 3 || a.ch2.duty > 3 || a.ch3.volume_code > 3 {
+        return false
+    }
+    if a.ch3.pos >= 32 || a.ch4.clock_shift > 15 || a.ch4.divisor > 7 || a.sweep_shift > 7 {
+        return false
+    }
+    if a.skip_div > 2 || a.audio.len() % 4 != 0 || a.audio.len() > 48_000 * 4 * 120 {
+        return false
+    }
+    if a.ch1.duty_pos > 7 || a.ch2.duty_pos > 7 || a.ch4.alignment > 15 || a.ch4.counter > 0x3fff {
+        return false
+    }
+    if a.ch1.env_period > 7 || a.ch2.env_period > 7 || a.ch4.env_period > 7 || a.pending_env > 4 {
+        return false
+    }
+    if a.ch1.length > 64 || a.ch2.length > 64 || a.ch4.length > 64 || a.ch3.length > 256 {
+        return false
+    }
+    if a.sample_acc >= CPU_HZ {
+        return false
+    }
+    if a.ch1.volume > 15 || a.ch1.env_volume > 15 || a.ch1.sample > 15 {
+        return false
+    }
+    if a.ch2.volume > 15 || a.ch2.env_volume > 15 || a.ch2.sample > 15 {
+        return false
+    }
+    if a.ch3.sample > 15 || a.ch4.volume > 15 || a.ch4.env_volume > 15 || a.ch4.sample > 15 {
+        return false
+    }
+    true
+}
+
+pub fn is_cgb(a: Apu) -> bool {
+    a.cgb
 }

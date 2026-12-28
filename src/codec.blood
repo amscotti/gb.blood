@@ -8,7 +8,7 @@ pub enum Error {
 
 pub struct Reader {
     data: Vec<u8>,
-    pub at: u64
+    at: u64
 }
 
 pub fn reader(move data: Vec<u8>) -> Reader {

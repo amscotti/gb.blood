@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,7 +19,14 @@ import time
 import zipfile
 from pathlib import Path
 
-from fetch import ROOT, fetch_all, require_protocol, validate_manifest
+from fetch import (
+    ROOT,
+    fetch_all,
+    load_manifest,
+    require_protocol,
+    validate_manifest,
+    verify_acid2,
+)
 from png import differing_pixels, read_png_rgb
 
 ORACLE = ROOT / "conformance" / "oracle" / "build" / "sameboy_oracle"
@@ -32,6 +42,21 @@ BOOT = (
 )
 GB = ROOT / "gb"
 REPORTS = ROOT / "conformance" / "reports"
+_TMP_DIRS: list[Path] = []
+
+
+def make_tmp(prefix: str) -> Path:
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    _TMP_DIRS.append(path)
+    return path
+
+
+def _cleanup_tmp() -> None:
+    for path in _TMP_DIRS:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_tmp)
 
 
 def safe_name(case_id: str) -> str:
@@ -63,10 +88,11 @@ def run_oracle(
         cmd.extend(["--out-json", str(out_json)])
     if out_audio is not None:
         cmd.extend(["--out-audio", str(out_audio)])
-    subprocess.check_call(cmd)
+    subprocess.check_call(cmd, timeout=120)
 
 
 PHASE2_TIERS = frozenset({"cpu", "cartridge"})
+# Extra timing coverage listed in DEV_PLAN; reported but not part of the Phase 2 gate.
 PHASE2_OPTIONAL = frozenset({"blargg/oam_bug", "blargg/interrupt_time"})
 PHASE3_TIERS = frozenset({"cpu", "cartridge", "dmg-ppu"})
 PHASE4_SAMESUITE = (
@@ -75,6 +101,17 @@ PHASE4_SAMESUITE = (
     "samesuite/ppu/",
 )
 FIBONACCI = (3, 5, 8, 13, 21, 34)
+# Revision-specific boot cases whose Mooneye Fibonacci protocol gb passes from its
+# DMG-ABC / CGB-ABCDE post-boot state, while the oracle's DMG-B / CGB-E boot-ROM
+# timing reports the 0x42 failure signature at the same checkpoint.
+ORACLE_FIBONACCI_EXCEPTIONS = frozenset(
+    {
+        "mooneye/acceptance/boot_div-dmgABCmgb",
+        "mooneye/acceptance/boot_hwio-dmgABCmgb",
+        "mooneye/acceptance/serial/boot_sclk_align-dmgABCmgb",
+        "mooneye/misc/boot_div-cgbABCDE",
+    }
+)
 
 
 def isolated_rom(src: Path, tmp: Path, stem: str) -> Path:
@@ -100,7 +137,7 @@ def run_gb_headless(
     if dump_json is not None:
         cmd.extend(["--dump-json", str(dump_json)])
     cmd.append(str(rom))
-    return subprocess.run(cmd, text=True, capture_output=True, check=False)
+    return subprocess.run(cmd, text=True, capture_output=True, check=False, timeout=180)
 
 
 def phase2_required(case: dict) -> bool:
@@ -148,7 +185,7 @@ def phase8_required(case: dict) -> bool:
 
 def acid2_oracle_gate(manifest: dict) -> list[dict]:
     results = []
-    tmp = Path(tempfile.mkdtemp(prefix="acid2-oracle-"))
+    tmp = make_tmp("acid2-oracle-")
     for case in manifest["cases"]:
         if case["suite"] != "acid2":
             continue
@@ -180,7 +217,7 @@ def acid2_oracle_gate(manifest: dict) -> list[dict]:
 
 
 def oracle_self_compare(manifest: dict) -> dict:
-    tmp = Path(tempfile.mkdtemp(prefix="oracle-self-"))
+    tmp = make_tmp("oracle-self-")
     identical = 0
     total = 0
     mismatches = []
@@ -197,7 +234,12 @@ def oracle_self_compare(manifest: dict) -> dict:
         run_oracle(case["model"], rom, case["checkpoint"], a_rgb, a_json)
         run_oracle(case["model"], rom, case["checkpoint"], b_rgb, b_json)
         same = a_rgb.read_bytes() == b_rgb.read_bytes() and a_json.read_text() == b_json.read_text()
-        if same and protocol in {"fibonacci", "reference-image", "oracle-framebuffer"}:
+        if same and protocol == "fibonacci" and case["id"] not in ORACLE_FIBONACCI_EXCEPTIONS:
+            oracle_regs = json.loads(a_json.read_text())
+            regs = tuple(int(oracle_regs.get(name, -1)) for name in ("b", "c", "d", "e", "h", "l"))
+            if regs != FIBONACCI:
+                same = False
+        if same:
             identical += 1
         else:
             mismatches.append(case["id"])
@@ -367,7 +409,58 @@ def compare_audio(manifest: dict, tmp: Path) -> dict:
 
 
 def run_gb(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(GB), "--headless", *args], text=True, capture_output=True, check=False)
+    return subprocess.run([str(GB), "--headless", *args], text=True, capture_output=True, check=False, timeout=180)
+
+
+def write_button_marker_rom(path: Path) -> None:
+    """A ROM whose background palette turns black once A has been pressed."""
+    rom = bytearray(32 * 1024)
+    title = b"BTNMARK"
+    rom[0x134 : 0x134 + len(title)] = title
+    rom[0x147] = 0x00
+    rom[0x148] = 0x00
+    rom[0x149] = 0x00
+    code: list[int] = []
+    labels: dict[str, int] = {}
+    fixups: list[tuple[int, str]] = []
+
+    def emit(*bs: int) -> None:
+        code.extend(bs)
+
+    def label(name: str) -> None:
+        labels[name] = 0x100 + len(code)
+
+    def jr(op: int, name: str) -> None:
+        emit(op)
+        idx = len(code)
+        emit(0)
+        fixups.append((idx, name))
+
+    label("loop")
+    emit(0x3E, 0x10, 0xE0, 0x00)  # ld a,0x10; ldh (P1),a: select action buttons
+    emit(0xF0, 0x00)  # ldh a,(P1)
+    emit(0xE6, 0x01)  # and 1
+    jr(0x20, "skip")  # jr nz, skip (bit0 high = A not pressed)
+    emit(0x3E, 0x01, 0xEA, 0x00, 0xC0)  # ld a,1; ld (C000),a
+    label("skip")
+    emit(0xFA, 0x00, 0xC0)  # ld a,(C000)
+    emit(0xE6, 0x01)  # and 1
+    jr(0x28, "zero")
+    emit(0x3E, 0x1B)  # ld a,0x1B
+    jr(0x18, "write")
+    label("zero")
+    emit(0x3E, 0xE4)  # ld a,0xE4
+    label("write")
+    emit(0xE0, 0x47)  # ldh (BGP),a
+    jr(0x18, "loop")
+    for idx, name in fixups:
+        next_pc = 0x100 + idx + 1
+        offset = labels[name] - next_pc
+        if not -128 <= offset <= 127:
+            raise SystemExit("button marker ROM branch out of range")
+        code[idx] = offset & 0xFF
+    rom[0x100 : 0x100 + len(code)] = bytes(code)
+    path.write_bytes(rom)
 
 
 def save_and_rewind_roundtrip(tmp: Path) -> dict:
@@ -401,7 +494,7 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
         raise SystemExit("phase 6 save state was not written")
     magic = state.read_bytes()[:4]
     version = int.from_bytes(state.read_bytes()[4:8], "little")
-    if magic != b"BGB1" or version != 1:
+    if magic != b"BGB1" or version != 3:
         raise SystemExit("phase 6 save state is not a versioned .bgb container")
 
     live = run_gb(
@@ -425,7 +518,7 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
             "--model",
             "dmg",
             "--frames",
-            "12",
+            "4",
             "--load-state",
             str(state),
             "--dump-fb",
@@ -490,8 +583,87 @@ def save_and_rewind_roundtrip(tmp: Path) -> dict:
     if rewind_fb.read_bytes() != earlier_fb.read_bytes():
         raise SystemExit("phase 6 rewind did not restore the earlier frame")
 
+    marker = tmp / "phase6-marker.gb"
+    write_button_marker_rom(marker)
+    save_script = tmp / "phase6-save-input.txt"
+    save_script.write_text("0 16\n")
+    live_script = tmp / "phase6-live-input.txt"
+    live_script.write_text("0 16\n8 0\n")
+    release_script = tmp / "phase6-release-input.txt"
+    release_script.write_text("0 0\n")
+    marker_state = tmp / "phase6-marker.bgb"
+    marker_save = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "8",
+            "--input",
+            str(save_script),
+            "--save-state",
+            str(marker_state),
+            str(marker),
+        ]
+    )
+    if marker_save.returncode != 0:
+        raise SystemExit(
+            "phase 6 marker save failed: "
+            + ((marker_save.stderr or "") + (marker_save.stdout or "")).strip()
+        )
+    marker_live_fb = tmp / "phase6-marker-live.rgb"
+    marker_loaded_fb = tmp / "phase6-marker-loaded.rgb"
+    marker_fresh_fb = tmp / "phase6-marker-fresh.rgb"
+    marker_live = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "12",
+            "--input",
+            str(live_script),
+            "--dump-fb",
+            str(marker_live_fb),
+            str(marker),
+        ]
+    )
+    marker_loaded = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "4",
+            "--input",
+            str(release_script),
+            "--load-state",
+            str(marker_state),
+            "--dump-fb",
+            str(marker_loaded_fb),
+            str(marker),
+        ]
+    )
+    marker_fresh = run_gb(
+        [
+            "--model",
+            "dmg",
+            "--frames",
+            "12",
+            "--input",
+            str(release_script),
+            "--dump-fb",
+            str(marker_fresh_fb),
+            str(marker),
+        ]
+    )
+    if marker_live.returncode != 0 or marker_loaded.returncode != 0 or marker_fresh.returncode != 0:
+        raise SystemExit("phase 6 observable load-state run failed")
+    if marker_live_fb.read_bytes() != marker_loaded_fb.read_bytes():
+        raise SystemExit("phase 6 loaded state did not reproduce the live button history")
+    if marker_fresh_fb.read_bytes() == marker_live_fb.read_bytes():
+        raise SystemExit("phase 6 load-state check is not observable without the state")
+
     result = {
         "save_state_roundtrip": True,
+        "state_observable": True,
         "audio_roundtrip": True,
         "unknown_version_rejected": True,
         "rewind_restored_earlier_frame": True,
@@ -866,6 +1038,8 @@ def desktop_frontend_gate(tmp: Path) -> dict:
     if stalled.returncode != 0:
         raise SystemExit("phase 7 stalled audio run failed")
     stall_probe = load_probe(probe_stall)
+    if int(stall_probe["audio_queued"]) <= 0:
+        raise SystemExit("phase 7 stalled audio queued no data")
     if int(stall_probe["audio_queued"]) > int(stall_probe["audio_bound"]):
         raise SystemExit("phase 7 audio queue grew past its bound")
     if int(stall_probe["audio_live"]) > int(stall_probe["audio_live_bound"]):
@@ -904,10 +1078,12 @@ REQUIRED_MCP_TOOLS = (
     "step",
     "input",
     "memory_read",
+    "memory_write",
     "screenshot",
     "audio_capture",
     "save_state",
     "load_state",
+    "rewind",
 )
 
 
@@ -976,8 +1152,8 @@ def mcp_handshake(client: McpClient) -> list[str]:
             "clientInfo": {"name": "gb-conform", "version": "0"},
         },
     )
-    if "protocolVersion" not in init:
-        raise SystemExit("MCP initialize did not return a protocol version")
+    if init.get("protocolVersion") != "2025-11-25":
+        raise SystemExit("MCP initialize did not return protocol version 2025-11-25")
     client.notify("notifications/initialized")
     listed = client.rpc("tools/list", {})
     names = [tool["name"] for tool in listed.get("tools") or []]
@@ -1023,6 +1199,14 @@ def mcp_acid2_gate(tmp: Path) -> dict:
     return {"cases": results}
 
 
+def mcp_read_u8(client: McpClient, address: int) -> int:
+    mem = client.call("memory_read", {"address": address, "length": 1})
+    payload = json.loads(mem["content"][0]["text"])
+    if payload.get("hex") in (None, ""):
+        raise SystemExit("MCP memory_read returned no bytes")
+    return int(payload["hex"], 16)
+
+
 def mcp_control_gate(tmp: Path) -> dict:
     src = ROOT / "conformance" / "roms" / "acid2" / "dmg-acid2.gb"
     rom = isolated_rom(src, tmp, "mcp-control")
@@ -1031,22 +1215,54 @@ def mcp_control_gate(tmp: Path) -> dict:
     try:
         names = mcp_handshake(client)
         client.call("load", {"path": str(rom), "model": "dmg"})
+        invalid_step = client.rpc(
+            "tools/call",
+            {
+                "name": "step",
+                "arguments": {"frames": 5, "instructions": 20_000_000},
+            },
+        )
+        if not invalid_step.get("isError"):
+            raise SystemExit("MCP step accepted an oversized instruction count")
+        after_invalid = client.call("step", {"instructions": 1})
+        after_invalid_payload = json.loads(after_invalid["content"][0]["text"])
+        if int(after_invalid_payload.get("frames", -1)) != 0:
+            raise SystemExit("MCP invalid step advanced time before rejecting the request")
+        initial = mcp_screenshot_rgb(client, tmp, "mcp-initial")
+        if mcp_read_u8(client, 0xFF00) & 0x01 == 0:
+            raise SystemExit("MCP P1 reported A pressed before any input")
         client.call("input", {"buttons": 16})
-        mem = client.call("memory_read", {"address": 0xFF00, "length": 1})
-        text = mem["content"][0]["text"]
-        payload = json.loads(text)
-        if payload.get("hex") in (None, ""):
-            raise SystemExit("MCP memory_read returned no bytes")
+        if mcp_read_u8(client, 0xFF00) & 0x01 != 0:
+            raise SystemExit("MCP input did not pull P1 A bit low")
+        client.call("input", {"buttons": 0})
+        if mcp_read_u8(client, 0xFF00) & 0x01 == 0:
+            raise SystemExit("MCP input release did not restore P1 A bit")
         client.call("memory_write", {"address": 0xC000, "value": 0x5A})
-        wrote = json.loads(client.call("memory_read", {"address": 0xC000, "length": 1})["content"][0]["text"])
-        if wrote.get("hex") != "5a":
+        if mcp_read_u8(client, 0xC000) != 0x5A:
             raise SystemExit("MCP memory_write did not round-trip")
-        client.call("step", {"instructions": 8})
+        stepped = client.call("step", {"instructions": 8})
+        step_payload = json.loads(stepped["content"][0]["text"])
+        if int(step_payload.get("cycles", 0)) <= 0:
+            raise SystemExit("MCP step instructions did not advance cycles")
         client.call("step", {"frames": 4})
+        rewound = client.call("rewind", {"frames": 2})
+        rewound_payload = json.loads(rewound["content"][0]["text"])
+        if int(rewound_payload.get("frames", -1)) != 2 or int(rewound_payload.get("rewound", -1)) != 2:
+            raise SystemExit(f"MCP rewind did not move to frame 2: {rewound_payload}")
+        invalid_rewind = client.rpc(
+            "tools/call",
+            {"name": "rewind", "arguments": {"frames": 1, "steps": 1}},
+        )
+        if not invalid_rewind.get("isError"):
+            raise SystemExit("MCP rewind accepted both frames and steps")
+        client.call("step", {"frames": 2})
         before = mcp_screenshot_rgb(client, tmp, "mcp-before-save")
         client.call("save_state", {"path": str(state)})
-        client.call("step", {"frames": 4})
+        client.call("memory_write", {"address": 0xC000, "value": 0x00})
+        client.call("step", {"frames": 6})
         client.call("load_state", {"path": str(state)})
+        if mcp_read_u8(client, 0xC000) != 0x5A:
+            raise SystemExit("MCP load_state did not restore memory")
         after = mcp_screenshot_rgb(client, tmp, "mcp-after-load")
         if before != after:
             raise SystemExit("MCP save/load state did not restore the framebuffer")
@@ -1055,25 +1271,43 @@ def mcp_control_gate(tmp: Path) -> dict:
         if not audio_item or audio_item.get("type") != "audio":
             raise SystemExit("MCP audio_capture did not return audio")
         wav = base64.b64decode(audio_item["data"])
-        if wav[:4] != b"RIFF" or len(wav) < 44:
+        if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE" or len(wav) < 44:
             raise SystemExit("MCP audio_capture did not return a WAV payload")
+        fmt = struct.unpack("<HHIIHH", wav[20:36])
+        if fmt[0] != 1 or fmt[1] != 2 or fmt[2] != 48000 or fmt[5] != 16:
+            raise SystemExit(f"MCP audio_capture WAV format is wrong: {fmt}")
+        data_len = struct.unpack("<I", wav[40:44])[0]
+        if data_len == 0 or len(wav) != 44 + data_len:
+            raise SystemExit("MCP audio_capture returned no PCM samples")
+        if all(b == 0 for b in wav[44:]):
+            raise SystemExit("MCP audio_capture returned silent PCM")
         client.call("reset")
         reset_shot = mcp_screenshot_rgb(client, tmp, "mcp-reset")
-        if len(reset_shot) != 160 * 144 * 3:
-            raise SystemExit("MCP reset screenshot has the wrong size")
+        if reset_shot != initial:
+            raise SystemExit("MCP reset did not restore the initial machine state")
     finally:
         client.close()
     if not state.is_file() or state.read_bytes()[:4] != b"BGB1":
         raise SystemExit("MCP save_state did not write a versioned .bgb container")
-    print("phase 8 MCP: load, reset, step, input, memory, screenshot, audio, save-state", flush=True)
-    return {"tools": names, "memory_roundtrip": True, "state_roundtrip": True, "audio_wav": True}
+    print("phase 8 MCP: load, reset, step, input, memory, screenshot, audio, save-state, rewind", flush=True)
+    return {"tools": names, "memory_roundtrip": True, "state_roundtrip": True, "audio_wav": True, "rewind": True}
 
 
 def rss_kb(pid: int) -> int:
-    status = Path(f"/proc/{pid}/status").read_text()
-    for line in status.splitlines():
-        if line.startswith("VmRSS:"):
-            return int(line.split()[1])
+    status = Path(f"/proc/{pid}/status")
+    if status.is_file():
+        for line in status.read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+    result = subprocess.run(
+        ["ps", "-o", "rss=", "-p", str(pid)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    text = result.stdout.strip()
+    if text:
+        return int(text.splitlines()[0].strip())
     raise SystemExit("could not read resident memory")
 
 
@@ -1115,7 +1349,16 @@ def determinism_gate(tmp: Path) -> dict:
 
 
 AUDIO_CAPTURE_BOUND = 48000 * 4 * 120
-MEMORY_GROWTH_LIMIT_KB = 32768
+LINUX_AUDIO_GROWTH_LIMIT_KB = 20480
+DARWIN_AUDIO_GROWTH_LIMIT_KB = 32768
+
+
+def audio_growth_limit_kb() -> int:
+    # macOS's ps rss includes allocator/accounting pages that are not in the
+    # physical footprint; Linux /proc VmRSS allows the tighter bound.
+    if Path("/proc/self/status").is_file():
+        return LINUX_AUDIO_GROWTH_LIMIT_KB
+    return DARWIN_AUDIO_GROWTH_LIMIT_KB
 
 
 def sample_headless_rss(args: list[str]) -> tuple[list[int], subprocess.CompletedProcess[str]]:
@@ -1131,14 +1374,14 @@ def sample_headless_rss(args: list[str]) -> tuple[list[int], subprocess.Complete
             samples.append(rss_kb(proc.pid))
         except (FileNotFoundError, ProcessLookupError, SystemExit):
             break
-        time.sleep(0.05)
+        time.sleep(0.02)
     stdout, stderr = proc.communicate()
     finished = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     return samples, finished
 
 
 def rss_growth(samples: list[int]) -> tuple[int, int, int]:
-    if len(samples) < 8:
+    if len(samples) < 4:
         raise SystemExit("phase 8 memory run produced too few RSS samples")
     warmup = samples[len(samples) // 4]
     later = samples[len(samples) // 4 :]
@@ -1171,8 +1414,10 @@ def memory_stability_gate(tmp: Path) -> dict:
     if idle_growth > 8192:
         raise SystemExit(f"phase 8 resident memory grew by {idle_growth} KiB after warmup")
     info = json.loads(probe.read_text())
-    if int(info["rewind_len"]) > int(info["rewind_cap"]):
-        raise SystemExit("phase 8 rewind buffer exceeded its bound")
+    if int(info["rewind_cap"]) != 120 or int(info["rewind_len"]) != int(info["rewind_cap"]):
+        raise SystemExit(
+            f"phase 8 rewind buffer did not fill its bound: {info['rewind_len']}/{info['rewind_cap']}"
+        )
     if int(info["audio_live"]) > int(info["audio_live_bound"]):
         raise SystemExit("phase 8 audio queue exceeded its bound")
 
@@ -1195,15 +1440,20 @@ def memory_stability_gate(tmp: Path) -> dict:
             + ((audio_proc.stderr or "") + (audio_proc.stdout or "")).strip()
         )
     audio_warmup, audio_peak, audio_growth = rss_growth(audio_samples)
-    if audio_growth > MEMORY_GROWTH_LIMIT_KB:
+    growth_limit = audio_growth_limit_kb()
+    if audio_growth > growth_limit:
         raise SystemExit(
-            f"phase 8 audio-capture resident memory grew by {audio_growth} KiB after warmup"
+            f"phase 8 audio-capture resident memory grew by {audio_growth} KiB after warmup "
+            f"(limit {growth_limit} KiB)"
         )
     if not audio_path.is_file() or audio_path.stat().st_size == 0:
         raise SystemExit("phase 8 audio memory run wrote no capture")
     audio_info = json.loads(audio_probe.read_text())
-    if int(audio_info["rewind_len"]) > int(audio_info["rewind_cap"]):
-        raise SystemExit("phase 8 audio rewind buffer exceeded its bound")
+    if int(audio_info["rewind_cap"]) != 120 or int(audio_info["rewind_len"]) != int(audio_info["rewind_cap"]):
+        raise SystemExit(
+            f"phase 8 audio rewind buffer did not fill its bound: "
+            f"{audio_info['rewind_len']}/{audio_info['rewind_cap']}"
+        )
     if int(audio_info["audio_len"]) <= 0:
         raise SystemExit("phase 8 audio memory run captured no PCM")
     if int(audio_info["audio_len"]) > AUDIO_CAPTURE_BOUND:
@@ -1242,11 +1492,11 @@ def memory_stability_gate(tmp: Path) -> dict:
 
 def gb_phase8(manifest: dict) -> dict:
     validate_manifest(manifest)
-    tmp = Path(tempfile.mkdtemp(prefix="phase8-conform-"))
-    cases = []
-    for case in manifest["cases"]:
-        rec = evaluate_case(case, tmp)
-        cases.append(rec)
+    tmp = make_tmp("phase8-conform-")
+    workers = max(1, min(8, os.cpu_count() or 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        cases = list(pool.map(lambda case: evaluate_case(case, tmp), manifest["cases"]))
+    for rec in cases:
         print(f"{rec['status']:4} {rec['id']} {rec['detail']}", flush=True)
     passing = sum(1 for rec in cases if rec["status"] == "pass")
     required = [rec for rec in cases if rec["required"]]
@@ -1344,7 +1594,7 @@ def gb_phase8(manifest: dict) -> dict:
         "- Unknown `.bgb` version: rejected",
         "- Rewind: restored the earlier frame from the ring buffer",
         "- SDL3 desktop: window, fullscreen, both scaling modes, drop, Open dialog, keyboard, gamepad, controls.json, bounded audio",
-        "- MCP: load, reset, step, input, memory read, screenshot, audio capture, save-state",
+        "- MCP: load, reset, step, input, memory read, screenshot, audio capture, save-state, rewind",
         "- MCP acid2: dmg-acid2 and cgb-acid2 match the reference images",
         "- Determinism: identical framebuffers and audio across repeated headless runs",
         f"- Memory: RSS growth {memory['rss_growth_kb']} KiB after warmup; rewind {memory['rewind_len']}/{memory['rewind_cap']}",
@@ -1405,12 +1655,14 @@ def main() -> int:
     if not ORACLE.is_file():
         raise SystemExit("oracle driver is missing; run ./dev oracle first")
 
-    manifest = fetch_all()
+    manifest = load_manifest()
     validate_manifest(manifest)
+    verify_acid2(manifest)
     if args.acid2_only:
         acid2_oracle_gate(manifest)
         return 0
 
+    manifest = fetch_all()
     acid2_oracle_gate(manifest)
     if args.engine == "oracle":
         oracle_self_compare(manifest)

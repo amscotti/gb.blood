@@ -40,8 +40,8 @@ model = "dmg"
 frames = 600
 sample_rate = 48000
 oracle_skip_samples = 134774
-rms_max = 400
-max_abs = 14000
+rms_max = 250
+max_abs = 11000
 length_slack = 2048
 
 [[cases]]
@@ -127,6 +127,7 @@ tier = "cpu"
 protocol = "oracle-framebuffer"
 checkpoint = 600
 
+# Extra timing coverage (DEV_PLAN): reported in the scoreboard, not a Phase 2 gate.
 [[cases]]
 id = "blargg/oam_bug"
 suite = "blargg"
@@ -144,7 +145,7 @@ suite = "blargg"
 path = "conformance/roms/blargg/interrupt_time.gb"
 source_path = "interrupt_time/interrupt_time.gb"
 sha256 = "1a8f8f3bc609a92a5838214c00906c81e7cc77b3b9a63be5a1ec6d513f234929"
-model = "dmg"
+model = "cgb"
 tier = "cpu"
 protocol = "oracle-framebuffer"
 checkpoint = 600
